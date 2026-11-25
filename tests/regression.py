@@ -151,7 +151,7 @@ def evolution_tests(root):
     assert background.tag.endswith("}rect") and background.get("fill") == "#000"
 
 
-def greedy_tests(root, engine):
+def greedy_tests(root, engine, mode):
     width, height = 19, 17
     image = image_file(root / "greedy.ppm", width, height, [
         (20 + 9 * x, 25 + 10 * y, 50 + 5 * x) for y in range(height) for x in range(width)
@@ -159,7 +159,7 @@ def greedy_tests(root, engine):
     prefix = root / "greedy-prefix.json"
     resumed = root / "greedy-resumed.json"
     continuous = root / "greedy-continuous.json"
-    options = ["--search", "greedy", "--greedy-batch", 12, "--greedy-triangles", 8, "--seed", 42, "--period", 1]
+    options = ["--search", mode, "--greedy-batch", 12, "--greedy-triangles", 8, "--seed", 42, "--period", 1]
 
     run(image, *options, "--generations", 9, "-go", prefix, engine=engine)
     run(image, "-gi", prefix, "--generations", 11, "-go", resumed, engine=engine)
@@ -169,17 +169,64 @@ def greedy_tests(root, engine):
     assert scores == sorted(scores, reverse=True)
     data = json.loads(continuous.read_text())
     assert json.loads(resumed.read_text()) == data
-    assert data["search"] == "greedy" and data["greedyBatch"] == 12 and data["greedyTriangles"] == 8
+    assert data["search"] == mode and data["greedyBatch"] == 12 and data["greedyTriangles"] == 8
     assert len(data["population"]) == 1 and 0 < len(data["population"][0]) <= 8
 
     _, err = run(image, "--search", "genetic", "-gi", prefix, "--generations", 1, status=1, engine=engine)
     assert "Checkpoint search mode differs" in err
 
-    if engine == "ST":
+    if mode == "greedy-gradient":
+        assert "Vertex gradient" in output
+    alternate = "greedy" if mode == "greedy-gradient" else "greedy-gradient"
+    run(image, "--search", alternate, "-gi", prefix, "--generations", 1, "-go", continuous, engine=engine)
+    assert json.loads(continuous.read_text())["search"] == alternate
+
+    if mode == "greedy" and engine == "ST":
         run(image, "--search", "greedy", "--greedy-batch", 1, "--greedy-triangles", 4,
             "--seed", 42, "--generations", 80, "-go", continuous, engine=engine)
         data = json.loads(continuous.read_text())
         assert len(data["population"][0]) == 4
+
+
+def greedy_color_refit_test(root, engine):
+    width, height = 9, 7
+    target = (90, 160, 50)
+    image = image_file(root / "color-refit.ppm", width, height, [
+        target if x * (height - 1) + y * (width - 1) <= (width - 1) * (height - 1) else (0, 0, 0)
+        for y in range(height) for x in range(width)
+    ])
+    wrong = triangle((0, 0), (width - 1, 0), (0, height - 1), (0, 0, 0, 255))
+    start = checkpoint(root / "color-start.json", [[wrong]], width, height)
+    state = json.loads(start.read_text())
+    state.update(generation=2, search="greedy", greedyBatch=1, greedyTriangles=1)
+    start.write_text(json.dumps(state))
+    end = root / "color-end.json"
+    output, _ = run(image, "-gi", start, "--generations", 1, "--period", 1, "-go", end, engine=engine)
+    assert "Best individual: 1 0.00" in output
+    fitted = json.loads(end.read_text())["population"][0][0]
+    assert fitted["color"] == dict(zip("rgba", (*target, 255)))
+
+
+def greedy_vertex_gradient_test(root, engine):
+    width, height = 20, 18
+    color = (170, 80, 60)
+    image = image_file(root / "gradient-shape.ppm", width, height, [
+        color if x >= 3 and y >= 2 and x + y <= 15 else (0, 0, 0)
+        for y in range(height) for x in range(width)
+    ])
+    original = triangle((2, 2), (12, 2), (2, 12), (*color, 255))
+    start = checkpoint(root / "gradient-start.json", [[original]], width, height)
+    state = json.loads(start.read_text())
+    state.update(generation=5, search="greedy-gradient", greedyBatch=1, greedyTriangles=1)
+    start.write_text(json.dumps(state))
+    end = root / "gradient-end.json"
+    options = ["-gi", start, "--generations", 1, "--period", 1]
+    before, _ = run(image, *options, "--no-breed", engine=engine)
+    after, _ = run(image, *options, "-go", end, engine=engine)
+    score = r"Best individual: 1 ([\d.]+)"
+    assert float(re.search(score, after)[1]) < float(re.search(score, before)[1])
+    moved = json.loads(end.read_text())["population"][0][0]
+    assert moved != original and moved["color"] == original["color"]
 
 
 EXE = str(Path(sys.argv[1]).resolve())
@@ -189,4 +236,7 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     fitness_tests(root)
     if "ST" in ENGINES:
         evolution_tests(root)
-    greedy_tests(root, ENGINES[0])
+    for mode in ("greedy", "greedy-gradient"):
+        greedy_tests(root, ENGINES[0], mode)
+    greedy_color_refit_test(root, ENGINES[0])
+    greedy_vertex_gradient_test(root, ENGINES[0])

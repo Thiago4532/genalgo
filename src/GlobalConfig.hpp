@@ -4,11 +4,15 @@
 #include "Image.hpp"
 #include "base.hpp"
 #include <optional>
+#include <string_view>
 
 GA_NAMESPACE_BEGIN
 
 enum class ConfigResult { ready, help, error };
-enum class SearchMode { genetic, greedy };
+enum class SearchMode { genetic, greedy, greedyGradient };
+std::optional<SearchMode> parseSearchMode(std::string_view name);
+const char* searchModeName(SearchMode mode);
+constexpr bool isGreedy(SearchMode mode) { return mode != SearchMode::genetic; }
 
 // TODO: Possible encapsulation of configuration data
 struct GlobalConfig {

@@ -66,11 +66,12 @@ static bool readState(Population& pop, i64& nGen) {
     auto const& individuals = pop.getIndividuals();
     if (individuals.empty() || individuals.size() > 65535)
         throw std::runtime_error("Checkpoint population must contain 1 to 65535 individuals");
-    auto savedMode = state.search == "greedy" ? SearchMode::greedy : SearchMode::genetic;
-    if (globalCfg.searchMode && *globalCfg.searchMode != savedMode)
+    auto savedMode = parseSearchMode(state.search).value_or(SearchMode::genetic);
+    if (globalCfg.searchMode && isGreedy(*globalCfg.searchMode) != isGreedy(savedMode))
         throw std::runtime_error("Checkpoint search mode differs from --search");
-    globalCfg.searchMode = savedMode;
-    if (savedMode == SearchMode::greedy) {
+    if (!globalCfg.searchMode)
+        globalCfg.searchMode = savedMode;
+    if (isGreedy(savedMode)) {
         if (individuals.size() != 1)
             throw std::runtime_error("Greedy checkpoint must contain exactly one drawing");
         if (!globalCfg.greedyBatch)
@@ -125,7 +126,7 @@ static void saveState(Population& pop, i64 nGen) {
         .seed = globalCfg.seed,
         .size = {globalCfg.targetImage.getWidth(), globalCfg.targetImage.getHeight()},
         .rng = rng.str(),
-        .search = globalCfg.searchMode == SearchMode::greedy ? "greedy" : "",
+        .search = searchModeName(globalCfg.searchMode.value_or(SearchMode::genetic)),
         .greedyBatch = globalCfg.greedyBatch.value_or(0),
         .greedyTriangles = globalCfg.greedyTriangles.value_or(0)
     });
@@ -140,9 +141,10 @@ int main() {
     i64 nGen = 1;
     globalRNG.seed(globalCfg.seed);
     bool resumed = readState(pop, nGen);
-    bool greedyMode = globalCfg.searchMode == SearchMode::greedy;
+    auto searchMode = globalCfg.searchMode.value_or(SearchMode::genetic);
+    bool greedyMode = isGreedy(searchMode);
     if (!greedyMode && (globalCfg.greedyBatch || globalCfg.greedyTriangles))
-        throw std::runtime_error("Greedy settings require --search greedy");
+        throw std::runtime_error("Greedy settings require --search greedy or greedy-gradient");
 
     std::optional<GreedySearch> greedy;
     if (greedyMode) {
@@ -158,7 +160,8 @@ int main() {
         if (u32(drawings.front().size()) > *globalCfg.greedyTriangles)
             throw std::runtime_error("Checkpoint drawing exceeds the greedy triangle limit");
         if (!globalCfg.breedDisabled)
-            greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, *globalCfg.greedyTriangles);
+            greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, *globalCfg.greedyTriangles,
+                           searchMode == SearchMode::greedyGradient);
     } else if (!resumed) {
         pop.populate();
     }
@@ -208,7 +211,7 @@ int main() {
     u32 logPeriod = globalCfg.logPeriod;
 
     if (greedyMode && logPeriod)
-        std::cout << "Greedy search with " << *globalCfg.greedyBatch << " proposals per round and a "
+        std::cout << searchModeName(searchMode) << " search with up to " << *globalCfg.greedyBatch << " proposals per round and a "
                   << *globalCfg.greedyTriangles << "-triangle limit\n";
     std::cout << std::fixed << std::setprecision(2);
     for (i64 cGen = 1; !shouldStop() && nGen < std::numeric_limits<i64>::max() &&
@@ -217,7 +220,7 @@ int main() {
 
         profiler.start("evaluation", engineName);
         if (greedy)
-            greedy->step(pop.getIndividuals().front(), *engine);
+            greedy->step(pop.getIndividuals().front(), *engine, nGen);
         else
             pop.evaluate(*engine);
         profiler.stop("evaluation");

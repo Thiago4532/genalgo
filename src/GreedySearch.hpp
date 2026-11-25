@@ -11,17 +11,30 @@ class Image;
 
 class GreedySearch {
 public:
-    GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit);
+    GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
+                 bool useGradient);
 
-    void step(Individual& current, FitnessEngine& engine);
+    void step(Individual& current, FitnessEngine& engine, i64 round);
     Population const& getCandidates() const { return proposals; }
 
 private:
     void updateCanvas(Individual const& current, PixelBounds dirty);
     void computeResiduals();
-    Triangle proposeTriangle(std::discrete_distribution<i32>& tilePicker, i32 triangleCount) const;
-    void fitColor(Triangle& triangle) const;
-    void refineTriangle(Triangle& triangle) const;
+    std::discrete_distribution<i32> pickResidualTiles();
+    Triangle proposeTriangle(i32 tile, i32 triangleCount) const;
+    template <typename Sample>
+    void fitColor(Triangle& triangle, Sample sample) const;
+    void proposeColorRefits(Individual const& current, i32 count);
+    void proposeRebuilds(Individual const& current, std::discrete_distribution<i32>& picker,
+                         i32 count, bool regional);
+    void proposeGradientSteps(Individual const& current, i32 count);
+    void refineTriangle(Triangle& triangle, bool atLimit) const;
+    void addCandidate(Individual candidate, PixelBounds dirty, bool appended = false);
+
+    struct Change {
+        PixelBounds dirty;
+        bool appended;
+    };
 
     Image const& image;
     i32 width;
@@ -30,11 +43,13 @@ private:
     PixelBounds frame;
     i32 batchSize;
     i32 triangleLimit;
+    bool useGradient;
     std::vector<Vec3f> target;
     std::vector<Vec3f> canvas;
     std::vector<f64> tileErrors;
+    PixelBounds residualDirty;
     Population proposals;
-    std::vector<i32> editedIndices;
+    std::vector<Change> changes;
 };
 
 GA_NAMESPACE_END

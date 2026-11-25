@@ -2,6 +2,7 @@
 #define GENALGO_APPSTATE_HPP
 
 #include "base.hpp"
+#include "GlobalConfig.hpp"
 #include "Population.hpp"
 
 GA_NAMESPACE_BEGIN
@@ -25,7 +26,7 @@ struct AppState {
         obj.add("population", self.population);
         if (!self.rng.empty())
             obj.add("rng", self.rng);
-        if (self.search == "greedy") {
+        if (self.greedyBatch) {
             obj.add("search", self.search);
             obj.add("greedyBatch", self.greedyBatch);
             obj.add("greedyTriangles", self.greedyTriangles);
@@ -59,11 +60,13 @@ struct AppState {
             throw json_deserialize_exception("Checkpoint is missing seed, generation, or population");
         if (hasRng && self.rng.empty())
             throw json_deserialize_exception("Checkpoint RNG state is empty");
-        if (hasSearch && self.search != "genetic" && self.search != "greedy")
+        auto mode = parseSearchMode(self.search);
+        if (hasSearch && !mode)
             throw json_deserialize_exception("Unknown checkpoint search mode");
-        if (self.search == "greedy" && (!self.greedyBatch || !self.greedyTriangles))
+        bool greedy = isGreedy(mode.value_or(SearchMode::genetic));
+        if (greedy && (!self.greedyBatch || !self.greedyTriangles))
             throw json_deserialize_exception("Greedy checkpoint is missing search settings");
-        if (self.search != "greedy" && (hasBatch || hasTriangles))
+        if (!greedy && (hasBatch || hasTriangles))
             throw json_deserialize_exception("Greedy settings require a greedy checkpoint");
     }
 };

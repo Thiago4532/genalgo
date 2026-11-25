@@ -8,6 +8,22 @@
 GA_NAMESPACE_BEGIN
 GlobalConfig globalCfg;
 
+std::optional<SearchMode> parseSearchMode(std::string_view name) {
+    if (name == "genetic") return SearchMode::genetic;
+    if (name == "greedy") return SearchMode::greedy;
+    if (name == "greedy-gradient") return SearchMode::greedyGradient;
+    return {};
+}
+
+const char* searchModeName(SearchMode mode) {
+    switch (mode) {
+    case SearchMode::greedy: return "greedy";
+    case SearchMode::greedyGradient: return "greedy-gradient";
+    case SearchMode::genetic: return "genetic";
+    }
+    return "genetic";
+}
+
 static ConfigResult print_usage(bool in_help = false) {
     FILE* out = in_help ? stdout : stderr;
     std::fprintf(out, "Usage: genalgo -i <image> [options]\n");
@@ -19,8 +35,8 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  -g, --gen-file <file>    Read and write the same checkpoint\n");
     std::fprintf(out, "  -s, --seed <seed>        Seed for the random number generator (default = <platform-specific-random>)\n");
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
-    std::fprintf(out, "  --search <mode>          Search mode: genetic (default) or greedy\n");
-    std::fprintf(out, "  --greedy-batch <n>       Proposals per greedy round (default = %u)\n", GlobalConfig::defaultGreedyBatch);
+    std::fprintf(out, "  --search <mode>          Search mode: genetic (default), greedy, or greedy-gradient\n");
+    std::fprintf(out, "  --greedy-batch <n>       Maximum proposals per greedy round (default = %u)\n", GlobalConfig::defaultGreedyBatch);
     std::fprintf(out, "  --greedy-triangles <n>   Triangle limit in greedy mode (default = %u)\n", GlobalConfig::defaultGreedyTriangles);
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
     std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
@@ -136,12 +152,9 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
             }
             fitnessEngine = argv[++i];
         } else if (is_lopt(arg, "search")) {
-            if (++i < argc && std::strcmp(argv[i], "genetic") == 0)
-                searchMode = SearchMode::genetic;
-            else if (i < argc && std::strcmp(argv[i], "greedy") == 0)
-                searchMode = SearchMode::greedy;
-            else {
-                std::fprintf(stderr, "genalgo: --search requires genetic or greedy\n");
+            searchMode = ++i < argc ? parseSearchMode(argv[i]) : std::nullopt;
+            if (!searchMode) {
+                std::fprintf(stderr, "genalgo: --search requires genetic, greedy, or greedy-gradient\n");
                 return print_usage();
             }
         } else if (is_lopt(arg, "greedy-batch") || is_lopt(arg, "greedy-triangles")) {

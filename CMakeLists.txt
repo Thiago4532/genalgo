@@ -64,6 +64,11 @@ target_link_libraries(genalgo
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(genalgo_triangle_gradient_test tests/soft_triangle.cpp)
+  target_compile_features(genalgo_triangle_gradient_test PRIVATE cxx_std_20)
+  target_link_libraries(genalgo_triangle_gradient_test PRIVATE genalgoIncludes)
+  add_test(NAME genalgo_triangle_gradient COMMAND genalgo_triangle_gradient_test)
+
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME genalgo_cpu_regression
