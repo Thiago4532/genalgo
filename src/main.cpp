@@ -126,9 +126,22 @@ int main() {
     for (i64 cGen = 1; !shouldStop(); ++cGen, ++nGen) {
         profiler.start("loop");
 
+        if (cGen%10000 == 0) {
+            std::cout << "Removing small triangles...\n";
+            for (Individual& i : pop.getIndividuals()) {
+                i.eraseSmallTriangles();
+            }
+        }
+
         profiler.start("evaluation", engineName);
         pop.evaluate(*engine);
         profiler.stop("evaluation");
+
+        // profiler.start("erase", "Erase small triangles");
+        // for (Individual& i : pop.getIndividuals()) {
+        //     i.eraseSmallTriangles();
+        // }
+        // profiler.stop("erase");
 
         for (Individual const& i : pop.getIndividuals()) {
             if (i.getWeightedFitness() < bestIndividual.getWeightedFitness()) {
@@ -139,6 +152,7 @@ int main() {
                 }
             }
         }
+
 
         profiler.start("render", "Render");
         if (renderPeriod && cGen % renderPeriod == 0) {

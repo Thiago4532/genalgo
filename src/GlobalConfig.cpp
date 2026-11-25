@@ -174,8 +174,8 @@ void GlobalConfig::loadConstants() {
     maxTriangles = 1100; 
 
     // Number of elite individuals
-    eliteSize = 3;
-    breedPoolSize = 25;
+    eliteSize = 2;
+    breedPoolSize = 20;
 
     // Mutation parameters
     //   * Probabilities are mutually exclusive, they must sum to <= 1
@@ -196,7 +196,7 @@ void GlobalConfig::loadConstants() {
     mutationShapeFineRotateChance = 0.20;
 
     // Penalty for each triangle in the individual
-    penalty = 0.00001;
+    penalty = 0.000005;
 
     // Renderer parameters
     renderScale = 1;

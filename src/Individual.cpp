@@ -33,13 +33,13 @@ static Triangle randomTriangle() {
         t.color.b = colorDist(globalRNG);
         t.color.a = alphaDist(globalRNG);
 
-        if (t.area() < 10)
-            continue;
+        // if (t.area() < 10)
+        //     continue;
 
-        // auto [smallest, largest] = t.getAnglePair();
-        // if (smallest >= 20 * M_PI / 180) {
-        //     return t;
-        // }
+        auto [smallest, largest] = t.getAnglePair();
+        if (smallest >= 10 * M_PI / 180) {
+            continue;
+        }
         return t;
     }
 }
@@ -115,6 +115,12 @@ static i32 select(i32 n, F&& f) {
     return probs[i].second;
 }
 
+void Individual::eraseSmallTriangles() {
+    auto it = std::remove_if(triangles.begin(), triangles.end(),
+        [](Triangle const& t) { return t.area() < 30 || t.getAnglePair().first < 10 * M_PI / 180; });
+    triangles.erase(it, triangles.end());
+}
+
 bool Individual::mutateAdd() {
     if (size() >= globalCfg.maxTriangles)
         return mutateReplace();
@@ -122,10 +128,10 @@ bool Individual::mutateAdd() {
     i32 height = globalCfg.targetImage.getHeight();
 
     auto triangle = randomTriangle();
-    i32 id = randomI32(0, size());
-    triangles.insert(begin() + id, triangle);
+    // i32 id = randomI32(0, size());
+    // triangles.insert(begin() + id, triangle);
 
-    // triangles.push_back(triangle);
+    triangles.push_back(triangle);
     return true;
 }
 
@@ -207,16 +213,16 @@ bool Individual::mutateMerge() {
         }
     );
 
-    // triangles[i].merge(triangles[j]);
-    // triangles.erase(begin() + j);
+    triangles[i].merge(triangles[j]);
+    triangles.erase(begin() + j);
 
     // FIGHT!
-    if (triangles[i].area() < triangles[j].area()) {
-        triangles.erase(begin() + i);
-    }
-    else {
-        triangles.erase(begin() + j);
-    }
+    // if (triangles[i].area() < triangles[j].area()) {
+    //     triangles.erase(begin() + i);
+    // }
+    // else {
+    //     triangles.erase(begin() + j);
+    // }
 
     return true;
 }
@@ -227,8 +233,8 @@ bool Individual::mutateSplit() {
 
     i32 i = randomI32(0, size() - 1);
     auto [triangle1, triangle2] = triangles[i].split();
-    // auto& T = randomI32(0, 1) ? triangle1 : triangle2;
-    auto& T = triangle1.area() > triangle2.area() ? triangle1 : triangle2;
+    auto& T = randomI32(0, 1) ? triangle1 : triangle2;
+    // auto& T = triangle1.area() > triangle2.area() ? triangle1 : triangle2;
     triangles[i] = T;
     return true;
 }
@@ -239,7 +245,7 @@ bool Individual::mutateShape() {
     
     bool mutated = false;
     i32 i = randomI32(0, size() - 1);
-    for (i32 j = 0; j < 2; j++) {
+    for (i32 j = 0; j < 1; j++) {
         mutated |= triangles[i].mutate();
     }
     return mutated;
