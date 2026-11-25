@@ -333,13 +333,13 @@ void Individual::toSVG(std::ostream& os) const {
 
     i32 width = globalCfg.targetImage.getWidth();
     i32 height = globalCfg.targetImage.getHeight();
-    i32 scaledWidth = width * globalCfg.svgScale;
-    i32 scaledHeight = height * globalCfg.svgScale;
+    i64 scaledWidth = i64(width) * globalCfg.svgScale;
+    i64 scaledHeight = i64(height) * globalCfg.svgScale;
 
     os << "<svg xmlns=\"http://www.w3.org/2000/svg\" " <<
-          "style=\"background-color: #000;\" " <<
           "width=\"" << scaledWidth << "\" height=\"" << scaledHeight << "\" " <<
           "viewBox=\"0 0 " << width << " " << height << "\">\n";
+    os << "  <rect width=\"100%\" height=\"100%\" fill=\"#000\"/>\n";
 
     for (Triangle const& t : triangles) {
         i32 r = t.color.r;
