@@ -5,6 +5,8 @@
 
 GA_NAMESPACE_BEGIN
 
+enum class SearchMode;
+
 struct BufferedState {
     enum class Phase : u32 { initialGrowth, growth, compression, refinement };
 
@@ -18,7 +20,7 @@ struct BufferedState {
 
 class BufferedSearch {
 public:
-    BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning, bool adaptive);
+    BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning, SearchMode mode);
 
     static i32 peakLimit(i32 limit);
     static BufferedState start(Individual& best, i32 limit, bool adaptive);
@@ -32,6 +34,7 @@ private:
     BufferedState& state;
     i32 limit;
     bool adaptive;
+    bool cached;
     GreedySearch search;
 };
 

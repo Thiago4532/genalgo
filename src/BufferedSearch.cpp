@@ -28,9 +28,9 @@ i32 workingLimit(i32 limit, Phase phase, bool adaptive) {
 } // namespace
 
 BufferedSearch::BufferedSearch(Image const& image, BufferedState& state, u32 batchSize,
-                               i32 limit, bool allowPruning, bool adaptive)
-    : state(state), limit(limit), adaptive(adaptive),
-      search(image, state.draft, batchSize, limit, true, allowPruning) {}
+                               i32 limit, bool allowPruning, SearchMode mode)
+    : state(state), limit(limit), adaptive(usesAdaptiveSearch(mode)), cached(mode == SearchMode::greedyAdaptiveCached),
+      search(image, state.draft, batchSize, limit, true, allowPruning, cached) {}
 
 i32 BufferedSearch::peakLimit(i32 limit) {
     return limit + std::clamp(limit, 2, 100);
@@ -75,7 +75,10 @@ void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round) {
     // The exported drawing can be different from the one being compressed.
     if (!std::isfinite(best.getWeightedFitness())) {
         std::vector<Individual> candidates{best};
-        engine.evaluate(candidates);
+        if (cached)
+            engine.evaluateTiled(candidates);
+        else
+            engine.evaluate(candidates);
         best = std::move(candidates.front());
     }
 

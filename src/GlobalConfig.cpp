@@ -14,6 +14,7 @@ std::optional<SearchMode> parseSearchMode(std::string_view name) {
     if (name == "greedy-gradient") return SearchMode::greedyGradient;
     if (name == "greedy-buffered") return SearchMode::greedyBuffered;
     if (name == "greedy-adaptive") return SearchMode::greedyAdaptive;
+    if (name == "greedy-adaptive-cached") return SearchMode::greedyAdaptiveCached;
     return {};
 }
 
@@ -23,6 +24,7 @@ const char* searchModeName(SearchMode mode) {
     case SearchMode::greedyGradient: return "greedy-gradient";
     case SearchMode::greedyBuffered: return "greedy-buffered";
     case SearchMode::greedyAdaptive: return "greedy-adaptive";
+    case SearchMode::greedyAdaptiveCached: return "greedy-adaptive-cached";
     case SearchMode::genetic: return "genetic";
     }
     return "genetic";
@@ -39,7 +41,8 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  -g, --gen-file <file>    Read and write the same checkpoint\n");
     std::fprintf(out, "  -s, --seed <seed>        Seed for the random number generator (default = <platform-specific-random>)\n");
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
-    std::fprintf(out, "  --search <mode>          genetic (default), greedy, greedy-gradient, greedy-buffered, or greedy-adaptive\n");
+    std::fprintf(out, "  --search <mode>          genetic (default), greedy, greedy-gradient, greedy-buffered,\n"
+                      "                           greedy-adaptive, or greedy-adaptive-cached\n");
     std::fprintf(out, "  --greedy-batch <n>       Maximum proposals per greedy batch (default = %u)\n", GlobalConfig::defaultGreedyBatch);
     std::fprintf(out, "  --prune-cost <ppm>      Cost per triangle relative to blank-image error (greedy only, 0 = off)\n");
     std::fprintf(out, "  --max-triangles <n>      Triangle limit per drawing (default = %u)\n",
@@ -161,7 +164,7 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
         } else if (is_lopt(arg, "search")) {
             searchMode = ++i < argc ? parseSearchMode(argv[i]) : std::nullopt;
             if (!searchMode) {
-                std::fprintf(stderr, "genalgo: --search requires genetic, greedy, greedy-gradient, greedy-buffered, or greedy-adaptive\n");
+                std::fprintf(stderr, "genalgo: --search requires a supported search mode\n");
                 return print_usage();
             }
         } else if (is_lopt(arg, "max-triangles") || is_lopt(arg, "greedy-triangles")) {

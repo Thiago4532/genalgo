@@ -316,6 +316,12 @@ def buffered_search_test(root, engine, mode):
     assert "triangles (compress)" in out and "triangles (refine)" in out
     assert all(int(count) <= limit for count in re.findall(r"Best individual: (\d+)", out))
 
+    if mode == "greedy-adaptive-cached":
+        run(image, "-gi", first, "--search", "greedy-adaptive", "--generations", 29,
+            "-go", resumed, engine=engine)
+        switched = json.loads(resumed.read_text())
+        assert switched == {**data, "search": "greedy-adaptive"}
+
     run(image, "-gi", first, "--search", "greedy-gradient", "--generations", 1,
         "-go", resumed, engine=engine)
     assert "buffered" not in json.loads(resumed.read_text())
@@ -324,7 +330,7 @@ def buffered_search_test(root, engine, mode):
     imported = json.loads(continuous.read_text())
     assert len(imported["population"][0]) <= 4 < len(imported["buffered"]["draft"])
 
-    if mode == "greedy-adaptive":
+    if mode in ("greedy-adaptive", "greedy-adaptive-cached"):
         run(image, "-gi", resumed, "--search", mode, "--generations", 1, "-go", continuous, engine=engine)
         warm_start = json.loads(continuous.read_text())["buffered"]
         assert warm_start["phase"] == 3 and len(warm_start["draft"]) == limit
@@ -364,6 +370,6 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     greedy_vertex_gradient_test(root, ENGINES[0])
     genetic_triangle_limit_test(root, ENGINES[0])
     greedy_pruning_test(root, ENGINES[0])
-    for mode in ("greedy-buffered", "greedy-adaptive"):
+    for mode in ("greedy-buffered", "greedy-adaptive", "greedy-adaptive-cached"):
         buffered_search_test(root, ENGINES[0], mode)
     buffered_color_refit_test(root, ENGINES[0])

@@ -101,14 +101,15 @@ static bool readState(Population& pop, i64& nGen, std::optional<BufferedState>& 
     };
     auto mode = globalCfg.searchMode.value_or(savedMode);
     bool bufferedMode = usesBufferedSearch(mode);
-    bool resumeDraft = bufferedMode && savedMode == mode && state.buffered
+    bool compatibleDraft = savedMode == mode || (usesAdaptiveSearch(savedMode) && usesAdaptiveSearch(mode));
+    bool resumeDraft = bufferedMode && compatibleDraft && state.buffered
         && state.maxTriangles == u32(globalCfg.maxTriangles);
     auto importLimit = bufferedMode && !resumeDraft && !globalCfg.breedDisabled
         ? i32(GlobalConfig::maxSupportedTriangles) : globalCfg.maxTriangles;
     for (auto const& individual : individuals)
         validateDrawing(individual, importLimit);
     if (resumeDraft) {
-        bool adaptive = savedMode == SearchMode::greedyAdaptive;
+        bool adaptive = usesAdaptiveSearch(savedMode);
         BufferedSearch::validate(*state.buffered, globalCfg.maxTriangles, adaptive);
         validateDrawing(state.buffered->draft,
                         std::max(BufferedSearch::peakLimit(globalCfg.maxTriangles),
@@ -185,11 +186,11 @@ int main() {
             drawings.emplace_back();
         if (!globalCfg.breedDisabled) {
             if (usesBufferedSearch(searchMode)) {
-                bool adaptive = searchMode == SearchMode::greedyAdaptive;
+                bool adaptive = usesAdaptiveSearch(searchMode);
                 if (!buffer)
                     buffer = BufferedSearch::start(drawings.front(), globalCfg.maxTriangles, adaptive);
                 buffered.emplace(globalCfg.targetImage, *buffer, *globalCfg.greedyBatch,
-                                 globalCfg.maxTriangles, pruneCost > 0, adaptive);
+                                 globalCfg.maxTriangles, pruneCost > 0, searchMode);
             } else {
                 greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, globalCfg.maxTriangles,
                                searchMode == SearchMode::greedyGradient, pruneCost > 0);

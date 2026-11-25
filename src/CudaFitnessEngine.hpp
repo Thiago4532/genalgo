@@ -18,6 +18,9 @@ public:
 
     void evaluate_impl(std::vector<Individual>& individuals) override;
 private:
+    void evaluateTilesImpl(std::vector<Individual>& individuals, TileBatch const* changes) override;
+    void keepTilesImpl(std::size_t candidate) override;
+
     class Engine;
     std::unique_ptr<Engine> impl;
 };

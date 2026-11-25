@@ -7,12 +7,13 @@
 #include <string>
 #include "GlobalConfig.hpp"
 #include "PoorProfiler.hpp"
+#include "TileFitness.hpp"
 
 GA_NAMESPACE_BEGIN
 
 namespace {
 
-constexpr i32 tileSide = 16;
+constexpr i32 tileSide = TileGrid::side;
 constexpr i32 blockThreads = tileSide * tileSide;
 constexpr i32 warpSizeInThreads = 32;
 constexpr i32 warpsPerBlock = blockThreads / warpSizeInThreads;
@@ -142,12 +143,19 @@ __device__ T blockSum(T value, T* warpSums) {
     return 0;
 }
 
-template <typename I>
+template <typename I, bool sparse>
 __global__ void rasterizeTiles(
     int4 const* bounds, TileTriangle<I> const* triangles, IndividualInfo const* individuals,
-    float4 const* target, i32 width, i32 height, i32 tilesWide, f32* tileErrors
+    float4 const* target, i32 width, i32 height, i32 tilesWide, i32 tileCount,
+    TileJob const* changed, f32* tileErrors
 ) {
     i32 tile = blockIdx.x;
+    i32 drawing = blockIdx.y;
+    if constexpr (sparse) {
+        auto job = changed[blockIdx.x];
+        tile = job.tile;
+        drawing = job.drawing;
+    }
     i32 left = (tile % tilesWide) * tileSide;
     i32 top = (tile / tilesWide) * tileSide;
     i32 right = min(left + tileSide, width) - 1;
@@ -158,7 +166,7 @@ __global__ void rasterizeTiles(
 
     i32 lane = threadIdx.x % warpSizeInThreads;
     i32 warp = threadIdx.x / warpSizeInThreads;
-    auto [base, count] = individuals[blockIdx.y];
+    auto [base, count] = individuals[drawing];
 
     __shared__ TileTriangle<I> sharedTriangles[blockThreads];
     __shared__ bool fullyCovered[blockThreads];
@@ -228,7 +236,13 @@ __global__ void rasterizeTiles(
     }
     error = blockSum(error, warpErrors);
     if (threadIdx.x == 0)
-        tileErrors[std::size_t(blockIdx.y) * gridDim.x + tile] = error;
+        tileErrors[std::size_t(drawing) * tileCount + tile] = error;
+}
+
+__global__ void copyReferenceErrors(f32 const* reference, f32* errors, i32 tileCount) {
+    i32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < tileCount)
+        errors[std::size_t(blockIdx.y) * tileCount + i] = reference[i];
 }
 
 __global__ void reduceTileErrors(f32 const* tileErrors, i32 count, f64* fitness) {
@@ -247,11 +261,13 @@ __global__ void reduceTileErrors(f32 const* tileErrors, i32 count, f64* fitness)
 class CudaFitnessEngine::Engine {
 public:
     Engine();
-    void evaluate(std::vector<Individual>& individuals);
+    void evaluate(std::vector<Individual>& individuals, TileBatch const* changes = nullptr);
+    void keep(std::size_t candidate);
 
 private:
     template <typename I>
-    void rasterize(DeviceBuffer<TileTriangle<I>>& prepared, i32 triangleCount, i32 populationSize);
+    void rasterize(DeviceBuffer<TileTriangle<I>>& prepared, i32 triangleCount, i32 populationSize,
+                   std::vector<TileJob> const* changed);
 
     std::vector<TriangleInput> triangles;
     std::vector<IndividualInfo> info;
@@ -263,6 +279,8 @@ private:
     DeviceBuffer<TileTriangle<i64>> prepared64;
     DeviceBuffer<float4> target;
     DeviceBuffer<f32> tileErrors;
+    DeviceBuffer<f32> referenceErrors;
+    DeviceBuffer<TileJob> deviceJobs;
     DeviceBuffer<f64> deviceFitness;
 
     i32 width = globalCfg.targetImage.getWidth();
@@ -286,7 +304,8 @@ CudaFitnessEngine::Engine::Engine() {
 
 template <typename I>
 void CudaFitnessEngine::Engine::rasterize(
-    DeviceBuffer<TileTriangle<I>>& prepared, i32 triangleCount, i32 populationSize
+    DeviceBuffer<TileTriangle<I>>& prepared, i32 triangleCount, i32 populationSize,
+    std::vector<TileJob> const* changed
 ) {
     if (triangleCount > 0) {
         i32 blocks = (triangleCount - 1) / blockThreads + 1;
@@ -294,19 +313,34 @@ void CudaFitnessEngine::Engine::rasterize(
         CUDA_CHECK(cudaGetLastError());
     }
 
-    dim3 grid(tileCount, populationSize);
-    rasterizeTiles<<<grid, blockThreads>>>(bounds.get(), prepared.get(), deviceInfo.get(),
-        target.get(), width, height, tilesWide, tileErrors.get());
+    if (changed) {
+        dim3 grid((tileCount - 1) / blockThreads + 1, populationSize);
+        copyReferenceErrors<<<grid, blockThreads>>>(referenceErrors.get(), tileErrors.get(), tileCount);
+        CUDA_CHECK(cudaGetLastError());
+        if (changed->empty())
+            return;
+        rasterizeTiles<I, true><<<changed->size(), blockThreads>>>(bounds.get(), prepared.get(), deviceInfo.get(),
+            target.get(), width, height, tilesWide, tileCount, deviceJobs.get(), tileErrors.get());
+    } else {
+        dim3 grid(tileCount, populationSize);
+        rasterizeTiles<I, false><<<grid, blockThreads>>>(bounds.get(), prepared.get(), deviceInfo.get(),
+            target.get(), width, height, tilesWide, tileCount, nullptr, tileErrors.get());
+    }
     CUDA_CHECK(cudaGetLastError());
 }
 
-void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals) {
+void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals, TileBatch const* changes) {
     if (individuals.empty())
         return;
     if (individuals.size() > 65535)
         throw std::runtime_error("CUDA supports at most 65535 individuals per batch");
 
     auto populationSize = static_cast<i32>(individuals.size());
+    std::size_t fullTileCount = std::size_t(tileCount) * populationSize;
+    auto changed = changes ? &changes->allJobs() : nullptr;
+    if (changed && (changed->size() >= fullTileCount * 3 / 4 ||
+                    changed->size() > std::numeric_limits<i32>::max()))
+        changed = nullptr;
     // Products and sums of edge coefficients fit in i32 within this coordinate range.
     constexpr i32 narrowLimit = 16383;
     bool narrow = width <= narrowLimit + 1 && height <= narrowLimit + 1;
@@ -335,7 +369,7 @@ void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals) {
         deviceTriangles.reserve(triangles.size());
         bounds.reserve(triangles.size());
         deviceInfo.reserve(populationSize);
-        tileErrors.reserve(std::size_t(tileCount) * populationSize);
+        tileErrors.reserve(fullTileCount);
         deviceFitness.reserve(populationSize);
         if (narrow)
             prepared32.reserve(triangles.size());
@@ -343,14 +377,18 @@ void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals) {
             prepared64.reserve(triangles.size());
         deviceTriangles.upload(triangles.data(), triangles.size());
         deviceInfo.upload(info.data(), info.size());
+        if (changed) {
+            deviceJobs.reserve(changed->size());
+            deviceJobs.upload(changed->data(), changed->size());
+        }
     }
 
     {
         ProfilerGuard guard("cudaFitness:kernels", "Kernels and download");
         if (narrow)
-            rasterize(prepared32, triangles.size(), populationSize);
+            rasterize(prepared32, triangles.size(), populationSize, changed);
         else
-            rasterize(prepared64, triangles.size(), populationSize);
+            rasterize(prepared64, triangles.size(), populationSize, changed);
         reduceTileErrors<<<populationSize, blockThreads>>>(tileErrors.get(), tileCount, deviceFitness.get());
         CUDA_CHECK(cudaGetLastError());
         deviceFitness.download(fitness.data(), fitness.size());
@@ -360,11 +398,26 @@ void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals) {
         individuals[i].setFitness(std::pow(fitness[i], 0.7));
 }
 
+void CudaFitnessEngine::Engine::keep(std::size_t candidate) {
+    referenceErrors.reserve(tileCount);
+    auto source = tileErrors.get() + candidate * tileCount;
+    CUDA_CHECK(cudaMemcpyAsync(referenceErrors.get(), source, std::size_t(tileCount) * sizeof(f32),
+                               cudaMemcpyDeviceToDevice));
+}
+
 CudaFitnessEngine::CudaFitnessEngine() : impl(std::make_unique<Engine>()) {}
 CudaFitnessEngine::~CudaFitnessEngine() = default;
 
 void CudaFitnessEngine::evaluate_impl(std::vector<Individual>& individuals) {
     impl->evaluate(individuals);
+}
+
+void CudaFitnessEngine::evaluateTilesImpl(std::vector<Individual>& individuals, TileBatch const* changes) {
+    impl->evaluate(individuals, changes);
+}
+
+void CudaFitnessEngine::keepTilesImpl(std::size_t candidate) {
+    impl->keep(candidate);
 }
 
 GA_NAMESPACE_END

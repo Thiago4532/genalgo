@@ -78,13 +78,12 @@ public:
 };
 
 template <typename T>
-void rasterizeTriangle(Vec3<T>* canvas, Triangle const& triangle, i32 width, PixelBounds clip) {
-    TriangleCoverage coverage(triangle);
+void rasterizeTriangle(Vec3<T>* canvas, TriangleCoverage const& coverage, Color color, i32 stride,
+                       PixelBounds clip, Point<i32> origin) {
     auto [left, top, right, bottom] = coverage.bounds.intersect(clip);
-    if (left > right || top > bottom || triangle.color.a == 0)
+    if (left > right || top > bottom || color.a == 0)
         return;
 
-    auto const& color = triangle.color;
     T alpha = color.a / T(255);
     T inverse = T(1) - alpha;
     T red = color.r * alpha;
@@ -94,12 +93,17 @@ void rasterizeTriangle(Vec3<T>* canvas, Triangle const& triangle, i32 width, Pix
         for (i32 x = left; x <= right; ++x) {
             if (!coverage.contains(x, y))
                 continue;
-            auto& pixel = canvas[y * width + x];
+            auto& pixel = canvas[(y - origin.y) * stride + x - origin.x];
             pixel.x = pixel.x * inverse + red;
             pixel.y = pixel.y * inverse + green;
             pixel.z = pixel.z * inverse + blue;
         }
     }
+}
+
+template <typename T>
+void rasterizeTriangle(Vec3<T>* canvas, Triangle const& triangle, i32 width, PixelBounds clip) {
+    rasterizeTriangle(canvas, TriangleCoverage(triangle), triangle.color, width, clip, {0, 0});
 }
 
 GA_NAMESPACE_END

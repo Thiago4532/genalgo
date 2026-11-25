@@ -136,7 +136,7 @@ bool better(Individual const& lhs, Individual const& rhs) {
 
 struct RemovedLayers {
     Individual drawing;
-    PixelBounds dirty = emptyBounds;
+    PixelChanges dirty;
 };
 
 struct FittedLayer {
@@ -209,7 +209,7 @@ RemovedLayers withoutLayers(Individual const& current, std::span<i32 const> remo
         if (std::find(removed.begin(), removed.end(), i) == removed.end())
             result.drawing.push_back(triangle);
         else
-            result.dirty = result.dirty.unite(TriangleCoverage(triangle).bounds);
+            result.dirty.add(TriangleCoverage(triangle).bounds);
     }
     return result;
 }
@@ -217,7 +217,7 @@ RemovedLayers withoutLayers(Individual const& current, std::span<i32 const> remo
 } // namespace
 
 GreedySearch::GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
-                           bool useGradient, bool allowPruning)
+                           bool useGradient, bool allowPruning, bool cacheFitness)
     : image(image), width(image.getWidth()), height(image.getHeight()), tilesWide((width + tileSide - 1) / tileSide),
       frame{0, 0, width - 1, height - 1}, batchSize(batchSize), triangleLimit(triangleLimit),
       useGradient(useGradient), allowPruning(allowPruning),
@@ -225,6 +225,8 @@ GreedySearch::GreedySearch(Image const& image, Individual const& initial, u32 ba
       residualDirty(frame) {
     proposals.getIndividuals().reserve(batchSize);
     changes.reserve(batchSize);
+    if (cacheFitness)
+        tileBatch.emplace(width, height);
     for (std::size_t i = 0; i < target.size(); ++i) {
         auto pixel = image.getData() + 4 * i;
         f32 alpha = pixel[3] / 255.0f;
@@ -234,6 +236,7 @@ GreedySearch::GreedySearch(Image const& image, Individual const& initial, u32 ba
 }
 
 void GreedySearch::resetCanvas(Individual const& current) {
+    referenceValid = false;
     updateCanvas(current, frame);
     residualDirty = frame;
     proposals.getIndividuals().clear();
@@ -391,7 +394,7 @@ void GreedySearch::fitColor(Triangle& triangle, Sample sample) const {
     triangle.color = fit.best();
 }
 
-void GreedySearch::addCandidate(Individual candidate, PixelBounds dirty, bool appended) {
+void GreedySearch::addCandidate(Individual candidate, PixelChanges dirty, bool appended) {
     proposals.getIndividuals().push_back(std::move(candidate));
     changes.push_back({dirty, appended});
 }
@@ -517,8 +520,8 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
         std::swap(nearby[i], nearby[chosen]);
         removed[i] = nearby[i];
     }
-    auto [kept, dirty] = withoutLayers(current, std::span(removed).first(removeCount));
-    dirty = dirty.intersect(frame);
+    auto [kept, removedPixels] = withoutLayers(current, std::span(removed).first(removeCount));
+    auto dirty = removedPixels.extent().intersect(frame);
 
     // Rendering the removed layers' rectangle once is enough for this whole batch.
     PixelPatch<Vec3f> background(dirty, Vec3f(0, 0, 0));
@@ -529,7 +532,7 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
 
     for (i32 trial = 0; trial < count; ++trial) {
         auto candidate = kept;
-        auto changed = dirty;
+        auto changed = removedPixels;
         std::vector<TriangleCoverage> added;
         added.reserve(removeCount);
         i32 focus = regional ? tile : picker(globalRNG);
@@ -549,7 +552,7 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
             fitColor(triangle, pixels);
             if (triangle.color.a) {
                 added.emplace_back(triangle);
-                changed = changed.unite(added.back().bounds);
+                changed.add(added.back().bounds);
                 candidate.push_back(triangle);
             }
         }
@@ -637,8 +640,11 @@ void GreedySearch::proposeGradientSteps(Individual const& current, i32 count) {
             p.y = std::clamp<long>(std::lround(p.y - step * gradient[i].y), 0, frame.bottom);
         }
         auto movedBounds = TriangleCoverage(moved).bounds;
-        if (!movedBounds.empty())
-            addCandidate(std::move(candidate), bounds.unite(movedBounds));
+        if (!movedBounds.empty()) {
+            PixelChanges dirty(bounds);
+            dirty.add(movedBounds);
+            addCandidate(std::move(candidate), dirty);
+        }
     }
 }
 
@@ -676,22 +682,50 @@ void GreedySearch::prepare(Individual& current, FitnessEngine& engine) {
     auto& candidates = proposals.getIndividuals();
     candidates.clear();
     changes.clear();
-    if (!std::isfinite(current.getWeightedFitness())) {
+    if ((tileBatch && !referenceValid) || !std::isfinite(current.getWeightedFitness())) {
         candidates.push_back(current);
-        engine.evaluate(candidates);
+        if (tileBatch) {
+            engine.evaluateTiled(candidates);
+            engine.keepTiles(0);
+            referenceValid = true;
+        } else {
+            engine.evaluate(candidates);
+        }
         current = candidates.front();
         candidates.clear();
     }
 }
 
+void GreedySearch::evaluateCandidates(FitnessEngine& engine) {
+    auto& candidates = proposals.getIndividuals();
+    if (tileBatch) {
+        tileBatch->clear();
+        for (auto const& edit : changes)
+            tileBatch->add(edit.dirty);
+        engine.evaluateTiled(candidates, &*tileBatch);
+    } else {
+        engine.evaluate(candidates);
+    }
+}
+
 void GreedySearch::accept(Individual& current, Individual const& candidate, Change const& change) {
     ProfilerGuard guard("greedy:canvas", "Update search canvas");
-    residualDirty = residualDirty.unite(change.dirty.intersect(frame));
+    auto dirty = change.dirty.extent().intersect(frame);
+    residualDirty = residualDirty.unite(dirty);
     if (change.appended)
         rasterizeTriangle(canvas.data(), candidate[current.size()], width, frame);
     else
-        updateCanvas(candidate, change.dirty);
+        updateCanvas(candidate, dirty);
     current = candidate;
+    referenceValid = false;
+}
+
+void GreedySearch::acceptScored(Individual& current, FitnessEngine& engine, std::size_t index) {
+    accept(current, proposals.getIndividuals()[index], changes[index]);
+    if (tileBatch) {
+        engine.keepTiles(index);
+        referenceValid = true;
+    }
 }
 
 void GreedySearch::grow(Individual& current, FitnessEngine& engine) {
@@ -711,12 +745,12 @@ void GreedySearch::acceptBestAddition(Individual& current, FitnessEngine& engine
     auto& candidates = proposals.getIndividuals();
     if (candidates.empty())
         return;
-    engine.evaluate(candidates);
+    evaluateCandidates(engine);
     auto best = std::min_element(candidates.begin(), candidates.end(), [](auto const& a, auto const& b) {
         return a.getFitness() < b.getFitness();
     });
     if (best->getFitness() < current.getFitness())
-        accept(current, *best, changes[best - candidates.begin()]);
+        acceptScored(current, engine, best - candidates.begin());
 }
 
 void GreedySearch::growFitted(Individual& current, FitnessEngine& engine) {
@@ -781,7 +815,7 @@ void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
     if (current.size() == 0 || current.getFitness() == 0)
         return;
 
-    struct Trial { Triangle triangle; PixelBounds dirty; };
+    struct Trial { Triangle triangle; PixelChanges dirty; };
     auto fitOne = [&](i32 index) -> std::optional<Trial> {
         auto const& original = current[index];
         auto oldBounds = TriangleCoverage(original).bounds.intersect(frame);
@@ -800,7 +834,9 @@ void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
         auto result = fitLayerGeometry(fit, start, region, jump);
         if (result.error + 1e-5 >= initial)
             return {};
-        return Trial{result.triangle, oldBounds.unite(TriangleCoverage(result.triangle).bounds)};
+        PixelChanges dirty(oldBounds);
+        dirty.add(TriangleCoverage(result.triangle).bounds);
+        return Trial{result.triangle, dirty};
     };
 
     constexpr i32 maxTrials = 4;
@@ -822,7 +858,7 @@ void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
     }
 
     auto combined = current;
-    auto dirty = emptyBounds;
+    PixelChanges dirty;
     i32 changedCount = 0;
     for (i32 i = 0; i < count; ++i) {
         if (!trials[i])
@@ -832,7 +868,7 @@ void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
         candidate[indices[i]] = trial.triangle;
         addCandidate(std::move(candidate), trial.dirty);
         combined[indices[i]] = trial.triangle;
-        dirty = dirty.unite(trial.dirty);
+        dirty.add(trial.dirty);
         ++changedCount;
     }
     if (changedCount > 1)
@@ -840,10 +876,10 @@ void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
     auto& candidates = proposals.getIndividuals();
     if (candidates.empty())
         return;
-    engine.evaluate(candidates);
+    evaluateCandidates(engine);
     auto best = std::min_element(candidates.begin(), candidates.end(), better);
     if (better(*best, current))
-        accept(current, *best, changes[best - candidates.begin()]);
+        acceptScored(current, engine, best - candidates.begin());
 }
 
 void GreedySearch::openRegion(Individual& current) {
@@ -889,6 +925,7 @@ void GreedySearch::removeBestLayer(Individual& current, FitnessEngine& engine, R
     auto& candidates = proposals.getIndividuals();
     Individual best;
     Change bestChange{};
+    std::optional<std::size_t> bestInBatch;
     std::vector<i32> layers(current.size());
     std::iota(layers.begin(), layers.end(), 0);
     i32 shortlist = std::min(16, batchSize);
@@ -914,14 +951,19 @@ void GreedySearch::removeBestLayer(Individual& current, FitnessEngine& engine, R
                 addCandidate(std::move(candidate), dirty);
             }
         }
-        engine.evaluate(candidates);
+        evaluateCandidates(engine);
+        bestInBatch.reset();
         auto pick = std::min_element(candidates.begin(), candidates.end(), better);
         if (better(*pick, best)) {
-            bestChange = changes[pick - candidates.begin()];
+            bestInBatch = pick - candidates.begin();
+            bestChange = changes[*bestInBatch];
             best = *pick;
         }
     }
-    accept(current, best, bestChange);
+    if (bestInBatch)
+        acceptScored(current, engine, *bestInBatch);
+    else
+        accept(current, best, bestChange);
 }
 
 void GreedySearch::refitAllColors(Individual& current, FitnessEngine& engine) {
@@ -934,9 +976,9 @@ void GreedySearch::refitAllColors(Individual& current, FitnessEngine& engine) {
     }
     addCandidate(std::move(candidate), frame);
     auto& candidates = proposals.getIndividuals();
-    engine.evaluate(candidates);
+    evaluateCandidates(engine);
     if (better(candidates.front(), current))
-        accept(current, candidates.front(), changes.front());
+        acceptScored(current, engine, 0);
 }
 
 void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
@@ -981,7 +1023,8 @@ void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
                 auto candidate = current;
                 auto index = randomI32(0, current.size() - 1);
                 refineTriangle(candidate[index], atLimit);
-                auto dirty = TriangleCoverage(current[index]).bounds.unite(TriangleCoverage(candidate[index]).bounds);
+                PixelChanges dirty(TriangleCoverage(current[index]).bounds);
+                dirty.add(TriangleCoverage(candidate[index]).bounds);
                 addCandidate(std::move(candidate), dirty);
             }
         }
@@ -989,12 +1032,12 @@ void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
 
     if (candidates.empty())
         return;
-    engine.evaluate(candidates);
+    evaluateCandidates(engine);
     auto best = std::min_element(candidates.begin(), candidates.end(), better);
     if (!better(*best, current))
         return;
 
-    accept(current, *best, changes[best - candidates.begin()]);
+    acceptScored(current, engine, best - candidates.begin());
 }
 
 GA_NAMESPACE_END

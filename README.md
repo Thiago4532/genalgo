@@ -25,7 +25,7 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 
 Fresh runs use genetic search on CUDA by default. Press **S** in the window to see the original alongside the drawing. Close the window or hit **Ctrl+C** to save the SVG and checkpoint, then run the same command to pick up where you left off.
 
-- `--search genetic|greedy|greedy-gradient|greedy-buffered|greedy-adaptive` chooses how to search.
+- `--search` chooses between `genetic`, `greedy`, `greedy-gradient`, `greedy-buffered`, `greedy-adaptive`, and `greedy-adaptive-cached`.
 - `--max-triangles <n>` caps the triangles in the saved drawing. New runs default to 500.
 - `-e, --engine CUDA|MT|ST` chooses where to evaluate fitness. `MT` uses OpenMP and `ST` runs on one CPU thread.
 - `-g, --gen-file <file>` reads and writes the same checkpoint. Use `-gi, --gen-input` and `-go, --gen-output` for separate files.
@@ -101,6 +101,22 @@ On the Mona Lisa, the median time to reach a fitness of 500,000 was 0.46 s for a
 I also ran each mode for eight seconds from the same three 100-triangle gradient checkpoints. Adaptive search finished at a median of 452,122, compared with 469,119 for buffered search.
 
 In a separate Nsight Systems run, both modes compressed the same draft from 200 to 100 triangles. Ranking removals before rendering reduced time in `rasterizeTiles` from 196.7 ms to 21.3 ms. The full compression loop averaged 3.36 ms per deletion in buffered search and 1.21 ms in adaptive search.
+
+### Cached adaptive search
+
+`greedy-adaptive-cached` saves the current drawing's error for each 16×16 tile. Candidate evaluations redraw the tiles covered by the old and new positions of edited triangles and reuse the other scores. Large edits can use a full redraw. The selected engine still scores the whole image by summing the tile errors.
+
+```sh
+./build/genalgo -i examples/monalisa/monalisa.png --search greedy-adaptive-cached \
+  --max-triangles 100 -e CUDA -g build/monalisa-adaptive-cached-100.json \
+  -o build/monalisa-adaptive-cached-100.svg
+```
+
+The cache works with `CUDA`, `MT`, and `ST`. The two adaptive modes can resume each other's checkpoints, including the current draft. The tile scores are rebuilt when the checkpoint is loaded.
+
+On the Mona Lisa at 100 triangles, with seeds 173, 42, and 2025, the median time per round went from 0.80 to 0.67 ms on an RTX 3060 Laptop and from 14.23 to 1.80 ms on a Ryzen 7 6800H with eight OpenMP threads. Each run started with a blank drawing and ran for 550 rounds. The SVGs and search checkpoints matched for each pair, apart from the checkpoint's mode name.
+
+For 150 refinement rounds from the same 100-triangle draft, Nsight Systems recorded 128,220 rasterized blocks with the cache and 996,600 with a full render. Time in `rasterizeTiles` went from 20.84 to 3.26 ms.
 
 ### Pruning
 

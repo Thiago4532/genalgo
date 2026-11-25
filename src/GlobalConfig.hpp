@@ -9,12 +9,15 @@
 GA_NAMESPACE_BEGIN
 
 enum class ConfigResult { ready, help, error };
-enum class SearchMode { genetic, greedy, greedyGradient, greedyBuffered, greedyAdaptive };
+enum class SearchMode { genetic, greedy, greedyGradient, greedyBuffered, greedyAdaptive, greedyAdaptiveCached };
 std::optional<SearchMode> parseSearchMode(std::string_view name);
 const char* searchModeName(SearchMode mode);
 constexpr bool isGreedy(SearchMode mode) { return mode != SearchMode::genetic; }
+constexpr bool usesAdaptiveSearch(SearchMode mode) {
+    return mode == SearchMode::greedyAdaptive || mode == SearchMode::greedyAdaptiveCached;
+}
 constexpr bool usesBufferedSearch(SearchMode mode) {
-    return mode == SearchMode::greedyBuffered || mode == SearchMode::greedyAdaptive;
+    return mode == SearchMode::greedyBuffered || usesAdaptiveSearch(mode);
 }
 
 // TODO: Possible encapsulation of configuration data

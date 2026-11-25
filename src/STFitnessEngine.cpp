@@ -7,7 +7,7 @@
 
 GA_NAMESPACE_BEGIN
 
-void evaluateOnCPU(std::vector<Individual>& individuals, bool parallel) {
+void CpuFitnessEngine::evaluate_impl(std::vector<Individual>& individuals) {
     auto const& image = globalCfg.targetImage;
     i32 width = image.getWidth();
     i32 height = image.getHeight();
@@ -44,8 +44,6 @@ void evaluateOnCPU(std::vector<Individual>& individuals, bool parallel) {
     }
 }
 
-void STFitnessEngine::evaluate_impl(std::vector<Individual>& individuals) {
-    evaluateOnCPU(individuals, false);
-}
+STFitnessEngine::STFitnessEngine() : CpuFitnessEngine(false) {}
 
 GA_NAMESPACE_END

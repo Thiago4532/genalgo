@@ -18,7 +18,7 @@ void FitnessEngine::computeWeightedFitness(std::vector<Individual>& individuals,
     }
 }
 
-void FitnessEngine::evaluate(std::vector<Individual>& individuals) {
+void FitnessEngine::preparePenalty() {
     auto cost = globalCfg.pruneCost.value_or(0);
     if (cost && !pruningPenalty) {
         std::vector<Individual> blank(1);
@@ -27,13 +27,27 @@ void FitnessEngine::evaluate(std::vector<Individual>& individuals) {
         // One triangle costs a fixed fraction of the fitness of a blank canvas.
         pruningPenalty = (reference > 0 ? reference : 1.0) * (f64(cost) / GlobalConfig::pruneCostScale);
     }
-    evaluate_impl(individuals);
-    if (cost) {
+}
+
+void FitnessEngine::applyPenalty(std::vector<Individual>& individuals) const {
+    if (globalCfg.pruneCost.value_or(0)) {
         for (auto& i : individuals)
             i.setWeightedFitness(i.getFitness() + *pruningPenalty * i.size());
     } else {
         computeWeightedFitness(individuals, penalty_tag::linear);
     }
+}
+
+void FitnessEngine::evaluate(std::vector<Individual>& individuals) {
+    preparePenalty();
+    evaluate_impl(individuals);
+    applyPenalty(individuals);
+}
+
+void FitnessEngine::evaluateTiled(std::vector<Individual>& individuals, TileBatch const* changes) {
+    preparePenalty();
+    evaluateTilesImpl(individuals, changes);
+    applyPenalty(individuals);
 }
 
 GA_NAMESPACE_END

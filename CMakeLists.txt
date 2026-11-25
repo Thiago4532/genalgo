@@ -27,7 +27,7 @@ target_link_libraries(cudaFitnessEngine
   PUBLIC genalgoIncludes
 )
 
-add_library(cpuFitnessEngine STATIC src/STFitnessEngine.cpp src/MTFitnessEngine.cpp)
+add_library(cpuFitnessEngine STATIC src/STFitnessEngine.cpp src/MTFitnessEngine.cpp src/CpuTileFitness.cpp)
 target_link_libraries(cpuFitnessEngine
   PRIVATE OpenMP::OpenMP_CXX
   PUBLIC genalgoIncludes
@@ -78,12 +78,27 @@ if(BUILD_TESTING)
   target_link_libraries(genalgo_layer_fit_test PRIVATE genalgoIncludes sfml-graphics)
   add_test(NAME genalgo_layer_fit COMMAND genalgo_layer_fit_test)
 
+  add_executable(genalgo_tile_fitness_test tests/tile_fitness.cpp src/FitnessEngine.cpp
+    src/GlobalConfig.cpp src/Image.cpp src/PoorProfiler.cpp)
+  target_compile_features(genalgo_tile_fitness_test PRIVATE cxx_std_20)
+  target_link_libraries(genalgo_tile_fitness_test PRIVATE genalgoIncludes sfml-graphics
+    cpuFitnessEngine cudaFitnessEngine)
+  set(TILE_TEST_IMAGE ${CMAKE_CURRENT_SOURCE_DIR}/examples/monalisa/monalisa.png)
+  foreach(engine ST MT)
+    add_test(NAME genalgo_tile_fitness_${engine} COMMAND genalgo_tile_fitness_test ${engine} ${TILE_TEST_IMAGE})
+    set_tests_properties(genalgo_tile_fitness_${engine} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
+  endforeach()
+
+  option(GENALGO_TEST_CUDA "Run CUDA regression tests on the local GPU" OFF)
+  if(GENALGO_TEST_CUDA)
+    add_test(NAME genalgo_tile_fitness_CUDA COMMAND genalgo_tile_fitness_test CUDA ${TILE_TEST_IMAGE})
+  endif()
+
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME genalgo_cpu_regression
       COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/regression.py $<TARGET_FILE:genalgo>)
     set_tests_properties(genalgo_cpu_regression PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
-    option(GENALGO_TEST_CUDA "Run CUDA regression tests on the local GPU" OFF)
     if(GENALGO_TEST_CUDA)
       add_test(NAME genalgo_cuda_regression
         COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/regression.py $<TARGET_FILE:genalgo> --cuda)
