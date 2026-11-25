@@ -16,7 +16,7 @@ struct AppState {
     std::string rng;
     std::string search;
     u32 greedyBatch = 0;
-    u32 greedyTriangles = 0;
+    u32 maxTriangles = 0;
     
     friend void serialize(JSONSerializerState& state, AppState const& self) {
         JSONObjectBuilder obj = state.serialize_object();
@@ -24,12 +24,12 @@ struct AppState {
         obj.add("generation", self.generation);
         obj.add("size", self.size);
         obj.add("population", self.population);
+        obj.add("maxTriangles", self.maxTriangles);
         if (!self.rng.empty())
             obj.add("rng", self.rng);
         if (self.greedyBatch) {
             obj.add("search", self.search);
             obj.add("greedyBatch", self.greedyBatch);
-            obj.add("greedyTriangles", self.greedyTriangles);
         }
     }
 
@@ -52,7 +52,8 @@ struct AppState {
             if (key == "rng") return field(self.rng, hasRng);
             if (key == "search") return field(self.search, hasSearch);
             if (key == "greedyBatch") return field(self.greedyBatch, hasBatch);
-            if (key == "greedyTriangles") return field(self.greedyTriangles, hasTriangles);
+            if (key == "maxTriangles" || key == "greedyTriangles")
+                return field(self.maxTriangles, hasTriangles);
             return false;
         });
 
@@ -64,9 +65,11 @@ struct AppState {
         if (hasSearch && !mode)
             throw json_deserialize_exception("Unknown checkpoint search mode");
         bool greedy = isGreedy(mode.value_or(SearchMode::genetic));
-        if (greedy && (!self.greedyBatch || !self.greedyTriangles))
+        if (hasTriangles && (self.maxTriangles == 0 || self.maxTriangles > GlobalConfig::maxSupportedTriangles))
+            throw json_deserialize_exception("Checkpoint triangle limit is out of range");
+        if (greedy && (!self.greedyBatch || !hasTriangles))
             throw json_deserialize_exception("Greedy checkpoint is missing search settings");
-        if (!greedy && (hasBatch || hasTriangles))
+        if (!greedy && hasBatch)
             throw json_deserialize_exception("Greedy settings require a greedy checkpoint");
     }
 };

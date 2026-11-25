@@ -37,7 +37,8 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
     std::fprintf(out, "  --search <mode>          Search mode: genetic (default), greedy, or greedy-gradient\n");
     std::fprintf(out, "  --greedy-batch <n>       Maximum proposals per greedy round (default = %u)\n", GlobalConfig::defaultGreedyBatch);
-    std::fprintf(out, "  --greedy-triangles <n>   Triangle limit in greedy mode (default = %u)\n", GlobalConfig::defaultGreedyTriangles);
+    std::fprintf(out, "  --max-triangles <n>      Triangle limit per drawing (default = %u genetic, %u greedy)\n",
+                 GlobalConfig::maxSupportedTriangles, GlobalConfig::defaultGreedyTriangles);
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
     std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
     std::fprintf(out, "  --no-render              Disable rendering\n");
@@ -91,7 +92,7 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     fitnessEngine = "CUDA";
     searchMode.reset();
     greedyBatch.reset();
-    greedyTriangles.reset();
+    requestedMaxTriangles.reset();
     breedDisabled = false;
     renderDisabled = false;
     generationLimit = 0;
@@ -157,13 +158,21 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
                 std::fprintf(stderr, "genalgo: --search requires genetic, greedy, or greedy-gradient\n");
                 return print_usage();
             }
-        } else if (is_lopt(arg, "greedy-batch") || is_lopt(arg, "greedy-triangles")) {
+        } else if (is_lopt(arg, "max-triangles") || is_lopt(arg, "greedy-triangles")) {
+            u32 value;
+            if (++i >= argc || !to_u32(argv[i], &value) || value == 0 || value > maxSupportedTriangles) {
+                std::fprintf(stderr, "genalgo: %s requires a triangle limit between 1 and %u\n",
+                             arg, maxSupportedTriangles);
+                return print_usage();
+            }
+            requestedMaxTriangles = value;
+        } else if (is_lopt(arg, "greedy-batch")) {
             u32 value;
             if (++i >= argc || !to_u32(argv[i], &value) || value == 0) {
                 std::fprintf(stderr, "genalgo: %s requires a positive integer\n", arg);
                 return print_usage();
             }
-            (is_lopt(arg, "greedy-batch") ? greedyBatch : greedyTriangles) = value;
+            greedyBatch = value;
         } else if (is_lopt(arg, "period")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "genalgo: Missing period after --period\n");
@@ -226,7 +235,7 @@ void GlobalConfig::loadConstants() {
 
     // Number of triangles in each individual
     numTriangles = 100;
-    maxTriangles = 1100; 
+    maxTriangles = maxSupportedTriangles;
 
     // Number of elite individuals
     eliteSize = 2;

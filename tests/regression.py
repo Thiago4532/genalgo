@@ -159,7 +159,7 @@ def greedy_tests(root, engine, mode):
     prefix = root / "greedy-prefix.json"
     resumed = root / "greedy-resumed.json"
     continuous = root / "greedy-continuous.json"
-    options = ["--search", mode, "--greedy-batch", 12, "--greedy-triangles", 8, "--seed", 42, "--period", 1]
+    options = ["--search", mode, "--greedy-batch", 12, "--max-triangles", 8, "--seed", 42, "--period", 1]
 
     run(image, *options, "--generations", 9, "-go", prefix, engine=engine)
     run(image, "-gi", prefix, "--generations", 11, "-go", resumed, engine=engine)
@@ -169,7 +169,7 @@ def greedy_tests(root, engine, mode):
     assert scores == sorted(scores, reverse=True)
     data = json.loads(continuous.read_text())
     assert json.loads(resumed.read_text()) == data
-    assert data["search"] == mode and data["greedyBatch"] == 12 and data["greedyTriangles"] == 8
+    assert data["search"] == mode and data["greedyBatch"] == 12 and data["maxTriangles"] == 8
     assert len(data["population"]) == 1 and 0 < len(data["population"][0]) <= 8
 
     _, err = run(image, "--search", "genetic", "-gi", prefix, "--generations", 1, status=1, engine=engine)
@@ -229,6 +229,24 @@ def greedy_vertex_gradient_test(root, engine):
     assert moved != original and moved["color"] == original["color"]
 
 
+def genetic_triangle_limit_test(root, engine):
+    width, height = 19, 17
+    image = image_file(root / "limit.ppm", width, height, [(75, 105, 170)] * (width * height))
+    first = root / "genetic-limit.json"
+    resumed = root / "genetic-limit-resumed.json"
+    run(image, "--search", "genetic", "--max-triangles", 5, "--seed", 42,
+        "--generations", 8, "-go", first, engine=engine)
+    data = json.loads(first.read_text())
+    assert data["maxTriangles"] == 5 and max(map(len, data["population"])) == 5
+    run(image, "-gi", first, "--generations", 8, "-go", resumed, engine=engine)
+    data = json.loads(resumed.read_text())
+    assert data["maxTriangles"] == 5 and max(map(len, data["population"])) == 5
+    _, err = run(image, "-gi", resumed, "--max-triangles", 4, "--generations", 1, status=1, engine=engine)
+    assert "Checkpoint drawing exceeds --max-triangles" in err
+    run(image, "-gi", resumed, "--max-triangles", 500, "--generations", 1, "-go", first, engine=engine)
+    assert json.loads(first.read_text())["maxTriangles"] == 500
+
+
 EXE = str(Path(sys.argv[1]).resolve())
 ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
 with TemporaryDirectory(prefix="genalgo-test-") as temp:
@@ -240,3 +258,4 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
         greedy_tests(root, ENGINES[0], mode)
     greedy_color_refit_test(root, ENGINES[0])
     greedy_vertex_gradient_test(root, ENGINES[0])
+    genetic_triangle_limit_test(root, ENGINES[0])

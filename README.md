@@ -26,6 +26,7 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 Fresh runs use genetic search on CUDA by default. Press **S** in the window to see the original alongside the drawing. Close the window or hit **Ctrl+C** to save the SVG and checkpoint, then run the same command to pick up where you left off.
 
 - `--search genetic|greedy|greedy-gradient` chooses how to search.
+- `--max-triangles <n>` caps the triangles per drawing in any mode. The default is 1,100 for genetic and 100 for either greedy mode.
 - `-e, --engine CUDA|MT|ST` chooses where to evaluate fitness. `MT` uses OpenMP and `ST` runs on one CPU thread.
 - `-g, --gen-file <file>` reads and writes the same checkpoint. Use `-gi, --gen-input` and `-go, --gen-output` for separate files.
 - `-s, --seed <seed>` sets the random seed. A checkpoint normally restores the RNG state. Passing a seed starts a new random sequence from the saved drawing or population.
@@ -47,7 +48,7 @@ Greedy search starts with a blank canvas and tries new triangles where the drawi
 
 Use `--search greedy-gradient` to add vertex moves suggested by a gradient. It softens the edges of one triangle to compute a direction, then tries integer steps and scores them with the usual rasterizer. You can switch between the two greedy modes on the same checkpoint.
 
-Use `--greedy-batch` to set the maximum proposals per round (default 64) and `--greedy-triangles` to set the triangle limit (default 100). The checkpoint saves those settings and the search mode.
+Use `--greedy-batch` to set the maximum proposals per round (default 64). The checkpoint saves the search settings and the triangle limit. You can raise the limit when resuming with `--max-triangles`. The old `--greedy-triangles` flag still works as an alias.
 
 ![Best fitness over time on the Mona Lisa for genetic search and the original greedy mode](examples/monalisa/search-convergence.svg)
 

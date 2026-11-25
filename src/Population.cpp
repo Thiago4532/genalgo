@@ -38,7 +38,7 @@ void Population::populate(i32 size, i32 numTriangles) {
 }
 
 void Population::populate() {
-    populate(globalCfg.populationSize, globalCfg.numTriangles);
+    populate(globalCfg.populationSize, std::min(globalCfg.numTriangles, globalCfg.maxTriangles));
 }
 
 void Population::evaluate(FitnessEngine& engine) {
