@@ -25,7 +25,7 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 
 Fresh runs use genetic search on CUDA by default. Press **S** in the window to see the original alongside the drawing. Close the window or hit **Ctrl+C** to save the SVG and checkpoint, then run the same command to pick up where you left off.
 
-- `--search genetic|greedy` chooses how to search.
+- `--search genetic|greedy|greedy-gradient` chooses how to search.
 - `-e, --engine CUDA|MT|ST` chooses where to evaluate fitness. `MT` uses OpenMP and `ST` runs on one CPU thread.
 - `-g, --gen-file <file>` reads and writes the same checkpoint. Use `-gi, --gen-input` and `-go, --gen-output` for separate files.
 - `-s, --seed <seed>` sets the random seed. A checkpoint normally restores the RNG state. Passing a seed starts a new random sequence from the saved drawing or population.
@@ -43,15 +43,27 @@ In the preview, **N** and **P** cycle through the candidates, **R** returns to t
   -o build/monalisa-greedy.svg
 ```
 
-Greedy search starts with a blank canvas and tries new triangles where the drawing has the most error. It estimates the color and opacity from the pixels each triangle would cover, scores the batch, and keeps the best improvement. Once it hits the triangle limit, it keeps editing the existing triangles.
+Greedy search starts with a blank canvas and tries new triangles where the drawing has the most error. Once it hits the limit, it uses smaller batches to refine the drawing. It fits existing RGB values by weighted least squares, accounting for the layers above each triangle. It also tries replacing up to three nearby triangles together or moving a small layer to an area with more error. The best change still has to improve the regular fitness.
 
-Use `--greedy-batch` to change the number of proposals per round (default 64) and `--greedy-triangles` to set the triangle limit (default 100). The checkpoint saves those settings and the search mode. Keep a separate checkpoint for each mode.
+Use `--search greedy-gradient` to add vertex moves suggested by a gradient. It softens the edges of one triangle to compute a direction, then tries integer steps and scores them with the usual rasterizer. You can switch between the two greedy modes on the same checkpoint.
 
-![Best fitness over time on the Mona Lisa for genetic and greedy search](examples/monalisa/search-convergence.svg)
+Use `--greedy-batch` to set the maximum proposals per round (default 64) and `--greedy-triangles` to set the triangle limit (default 100). The checkpoint saves those settings and the search mode.
 
-On the 320×477 Mona Lisa, greedy got below 1.2 million in **0.224 s**, versus **1.517 s** for genetic. After 1,000 rounds, the median fitness was 552,642 for greedy (100 triangles) and 940,427 for genetic (89–98 triangles).
+![Best fitness over time on the Mona Lisa for genetic search and the original greedy mode](examples/monalisa/search-convergence.svg)
+
+In the original comparison on the 320×477 Mona Lisa, the first greedy version got below 1.2 million in **0.224 s**, versus **1.517 s** for genetic. After 1,000 rounds, the median fitness was 552,642 for greedy (100 triangles) and 940,427 for genetic (89–98 triangles).
 
 Both modes ran with their default settings on an RTX 3060 Laptop GPU. The graph shows median fitness on a log scale, sampled every 10 rounds across seeds 173, 42, and 2025. Time is measured from process launch.
+
+I reran the Mona Lisa test with the original greedy mode, the new greedy mode, and the gradient option. The runs used CUDA on the same GPU, a 100-triangle limit, and six seeds (173, 42, 2025, 7, 123, 987). I sampled fitness every 20 rounds and timed from process launch.
+
+| Search | Median time to 550,000 | Median fitness after 2,000 rounds |
+| --- | ---: | ---: |
+| Original greedy (`0a0ea43`) | 1.059 s | 508,727 |
+| Greedy with color fitting and replacements | 0.960 s | 516,225 |
+| Greedy with vertex gradients | 0.927 s | 509,089 |
+
+Both variants reached 550,000 sooner on most seeds. With seed 173, the original was quicker.
 
 ## Tests
 
