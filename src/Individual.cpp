@@ -115,12 +115,6 @@ static i32 select(i32 n, F&& f) {
     return probs[i].second;
 }
 
-void Individual::eraseSmallTriangles() {
-    auto it = std::remove_if(triangles.begin(), triangles.end(),
-        [](Triangle const& t) { return t.area() < 30 || t.getAnglePair().first < 10 * M_PI / 180; });
-    triangles.erase(it, triangles.end());
-}
-
 bool Individual::mutateAdd() {
     if (size() >= globalCfg.maxTriangles)
         return mutateReplace();

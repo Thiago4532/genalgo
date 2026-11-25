@@ -24,8 +24,6 @@ public:
     bool mutateSplit();
     bool mutateShape();
 
-    void eraseSmallTriangles();
-
     bool mutate();
     Individual crossover(Individual const& other) const;
 
