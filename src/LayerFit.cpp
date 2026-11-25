@@ -9,13 +9,6 @@ GA_NAMESPACE_BEGIN
 
 namespace {
 
-i32 sampleStride(PixelBounds region, i32 sampleBudget) {
-    i32 width = region.right - region.left + 1;
-    i32 height = region.bottom - region.top + 1;
-    return std::max({1, (std::max(width, height) - 1) / sampleBudget + 1,
-                     static_cast<i32>(std::ceil(std::sqrt(f64(width) * height / sampleBudget)))});
-}
-
 template <typename Visit>
 void visitSampledPixels(TriangleCoverage const& coverage, PixelBounds region, i32 stride, Visit visit) {
     auto bounds = coverage.bounds.intersect(region);
@@ -39,9 +32,9 @@ void visitSampledPixels(TriangleCoverage const& coverage, PixelBounds region, i3
 
 LayerFit::LayerFit(Image const& image, std::span<Vec3f const> target, std::span<Vec3f const> canvas,
                    Individual const& drawing, i32 index, PixelBounds region)
-    : region(region), stride(sampleStride(region, 12'000)),
+    : region(region), stride(layerFitSampleStride(region)),
       columns((region.right - region.left) / stride + 1), rows((region.bottom - region.top) / stride + 1),
-      prefixes(std::make_unique_for_overwrite<Moments[]>(std::size_t(rows) * (columns + 1))) {
+      prefixes(std::make_unique_for_overwrite<LayerMoments[]>(std::size_t(rows) * (columns + 1))) {
     bool append = index == drawing.size();
     std::vector<Vec3f> background;
     std::vector<f32> transmission;
@@ -90,7 +83,7 @@ LayerFit::LayerFit(Image const& image, std::span<Vec3f const> target, std::span<
         bool hasOriginal = !coverage.bounds.empty() && y >= coverage.bounds.top && y <= coverage.bounds.bottom
             && coverage.clipRow(y, start, end);
         auto rowPrefix = prefixes.get() + std::size_t(row) * (columns + 1);
-        Moments accum{};
+        LayerMoments accum{};
         rowPrefix[0] = accum;
         for (i32 col = 0; col < columns; ++col) {
             i32 x = region.left + col * stride;
@@ -119,8 +112,8 @@ LayerFit::LayerFit(Image const& image, std::span<Vec3f const> target, std::span<
     }
 }
 
-LayerFit::Moments LayerFit::sum(Triangle const& triangle) const {
-    Moments result{};
+LayerMoments LayerFit::sum(Triangle const& triangle) const {
+    LayerMoments result{};
     visitSampledPixels(TriangleCoverage(triangle), region, stride, [&](i32 row, i32 first, i32 last) {
         auto prefix = prefixes.get() + std::size_t(row) * (columns + 1);
         auto const& a = prefix[first];
@@ -134,71 +127,6 @@ LayerFit::Moments LayerFit::sum(Triangle const& triangle) const {
         }
     });
     return result;
-}
-
-f64 LayerFit::Moments::errorDelta(Color color) const {
-    f64 alpha = color.a / 255.0;
-    std::array<f64, 3> premultiplied{color.r * alpha, color.g * alpha, color.b * alpha};
-    f64 error = alpha * (alpha * squareLower + 2 * mixed);
-    for (i32 c = 0; c < 3; ++c) {
-        f64 value = premultiplied[c];
-        error += value * (value * squareTransmission - 2 * (residual[c] + alpha * lower[c]));
-    }
-    return error;
-}
-
-f64 LayerFit::Moments::opacityDerivative(f64 alpha) const {
-    f64 derivative = alpha * squareLower + mixed;
-    for (i32 c = 0; c < 3; ++c) {
-        f64 raw = (residual[c] + alpha * lower[c]) / squareTransmission;
-        f64 bound = 255 * alpha;
-        derivative -= std::clamp(raw, 0.0, bound) * lower[c];
-        if (raw > bound)
-            derivative += 255 * (bound - raw) * squareTransmission;
-    }
-    return derivative;
-}
-
-LayerFit::Result LayerFit::Moments::fit() const {
-    if (squareTransmission < 1e-12)
-        return {};
-
-    f64 curvature = squareLower;
-    f64 slope = mixed;
-    for (i32 c = 0; c < 3; ++c) {
-        curvature -= lower[c] * lower[c] / squareTransmission;
-        slope -= lower[c] * residual[c] / squareTransmission;
-    }
-    f64 alpha = curvature > 1e-8 ? std::clamp(-slope / curvature, 0.0, 1.0) : 1;
-    // If an RGB channel clips, the optimum is on a different quadratic piece.
-    if (alpha < 1 && opacityDerivative(alpha) < -1e-7) {
-        f64 low = alpha;
-        f64 high = 1;
-        for (i32 i = 0; i < 9; ++i) {
-            f64 mid = (low + high) / 2;
-            if (opacityDerivative(mid) < 0)
-                low = mid;
-            else
-                high = mid;
-        }
-        alpha = (low + high) / 2;
-    }
-
-    Result best{};
-    i32 byte = std::lround(255 * alpha);
-    for (i32 opacity = std::max(1, byte - 2); opacity <= std::min(255, byte + 2); ++opacity) {
-        f64 a = opacity / 255.0;
-        std::array<u8, 3> rgb;
-        for (i32 c = 0; c < 3; ++c) {
-            f64 channel = (residual[c] / a + lower[c]) / squareTransmission;
-            rgb[c] = std::lround(std::clamp(channel, 0.0, 255.0));
-        }
-        Color color{rgb[0], rgb[1], rgb[2], static_cast<u8>(opacity)};
-        f64 error = errorDelta(color);
-        if (error < best.errorDelta)
-            best = {color, error};
-    }
-    return best;
 }
 
 LayerFit::Result LayerFit::fit(Triangle const& triangle) const {
@@ -215,7 +143,7 @@ std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> t
     constexpr i32 tilePixels = tileSide * tileSide;
     i32 width = image.getWidth();
     i32 height = image.getHeight();
-    i32 stride = sampleStride({0, 0, width - 1, height - 1}, 25'000);
+    i32 stride = layerFitSampleStride({0, 0, width - 1, height - 1}, 25'000);
     // Move the sample grid between deletions so thin layers can still be ranked.
     i32 offsetX = std::min(width - 1, drawing.size() % stride);
     i32 offsetY = std::min(height - 1, (drawing.size() / stride) % stride);

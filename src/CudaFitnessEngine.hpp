@@ -17,9 +17,12 @@ public:
     }
 
     void evaluate_impl(std::vector<Individual>& individuals) override;
+    bool prepareLayerAdditions(std::size_t count) override;
+    void submitLayerAdditions(Triangle const* shapes, std::size_t count) override;
+    void collectLayerAdditions(std::vector<RgbaFit>& output) override;
 private:
     void evaluateTilesImpl(std::vector<Individual>& individuals, TileBatch const* changes) override;
-    void keepTilesImpl(std::size_t candidate) override;
+    void keepTilesImpl(std::size_t candidate, Individual const& drawing) override;
 
     class Engine;
     std::unique_ptr<Engine> impl;

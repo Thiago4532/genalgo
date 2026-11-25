@@ -19,7 +19,9 @@ add_library(genalgoIncludes INTERFACE)
 target_compile_features(genalgoIncludes INTERFACE cxx_std_17)
 target_include_directories(genalgoIncludes INTERFACE src/)
 
-add_library(cudaFitnessEngine STATIC src/CudaFitnessEngine.cu)
+add_library(cudaFitnessEngine STATIC src/CudaFitnessEngine.cu src/CudaLayerFit.cu)
+# Match the host's unfused alpha compositing when sampling the resident drawing.
+set_source_files_properties(src/CudaLayerFit.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
 target_compile_options(cudaFitnessEngine PRIVATE
   "-lineinfo"
 )
@@ -79,7 +81,7 @@ if(BUILD_TESTING)
   add_test(NAME genalgo_layer_fit COMMAND genalgo_layer_fit_test)
 
   add_executable(genalgo_tile_fitness_test tests/tile_fitness.cpp src/FitnessEngine.cpp
-    src/GlobalConfig.cpp src/Image.cpp src/PoorProfiler.cpp)
+    src/GlobalConfig.cpp src/Image.cpp src/LayerFit.cpp src/PoorProfiler.cpp)
   target_compile_features(genalgo_tile_fitness_test PRIVATE cxx_std_20)
   target_link_libraries(genalgo_tile_fitness_test PRIVATE genalgoIncludes sfml-graphics
     cpuFitnessEngine cudaFitnessEngine)

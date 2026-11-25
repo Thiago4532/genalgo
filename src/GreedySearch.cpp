@@ -686,7 +686,7 @@ void GreedySearch::prepare(Individual& current, FitnessEngine& engine) {
         candidates.push_back(current);
         if (tileBatch) {
             engine.evaluateTiled(candidates);
-            engine.keepTiles(0);
+            engine.keepTiles(0, current);
             referenceValid = true;
         } else {
             engine.evaluate(candidates);
@@ -723,7 +723,7 @@ void GreedySearch::accept(Individual& current, Individual const& candidate, Chan
 void GreedySearch::acceptScored(Individual& current, FitnessEngine& engine, std::size_t index) {
     accept(current, proposals.getIndividuals()[index], changes[index]);
     if (tileBatch) {
-        engine.keepTiles(index);
+        engine.keepTiles(index, current);
         referenceValid = true;
     }
 }
@@ -760,25 +760,44 @@ void GreedySearch::growFitted(Individual& current, FitnessEngine& engine) {
 
     {
         ProfilerGuard guard("adaptive:grow", "Search new layer geometry");
-        LayerFit coarse(image, target, canvas, current, current.size(), frame);
         struct Trial { Triangle shape; f64 error; };
         std::vector<Trial> trials;
         trials.reserve(3 * batchSize);
+        // Sampling the resident canvas can overlap the host's proposal generation.
+        bool gpuAdditions = tileBatch && engine.prepareLayerAdditions(3 * batchSize);
         auto picker = pickResidualTiles();
         auto corners = std::array{Point<i32>(0, 0), Point<i32>(frame.right, 0),
                                   Point<i32>(frame.right, frame.bottom), Point<i32>(0, frame.bottom)};
-        for (i32 i = 0; i < batchSize * 3; ++i) {
-            Triangle shape;
-            if (batchSize >= 5 && current.size() < 4 && i < 4) {
-                shape = {corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4], {}};
-            } else {
-                i32 tile = picker(globalRNG);
-                shape = i % 3 == 0 ? proposeFromResidual(tile, current.size())
-                                   : proposeTriangle(tile, current.size(), i % 3 == 1);
+        auto proposeShape = [&](i32 i) {
+            if (batchSize >= 5 && current.size() < 4 && i < 4)
+                return Triangle{corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4], {}};
+            i32 tile = picker(globalRNG);
+            return i % 3 == 0 ? proposeFromResidual(tile, current.size())
+                              : proposeTriangle(tile, current.size(), i % 3 == 1);
+        };
+        if (gpuAdditions) {
+            std::vector<Triangle> shapes;
+            shapes.reserve(3 * batchSize);
+            constexpr i32 chunk = 64;
+            for (i32 start = 0; start < batchSize * 3; start += chunk) {
+                i32 end = std::min(start + chunk, batchSize * 3);
+                for (i32 i = start; i < end; ++i)
+                    shapes.push_back(proposeShape(i));
+                engine.submitLayerAdditions(shapes.data() + start, end - start);
             }
-            auto fit = coarse.fit(shape);
-            if (fit.color.a)
-                trials.push_back({shape, fit.errorDelta});
+            std::vector<RgbaFit> fits;
+            engine.collectLayerAdditions(fits);
+            for (std::size_t i = 0; i < shapes.size(); ++i)
+                if (fits[i].color.a)
+                    trials.push_back({shapes[i], fits[i].errorDelta});
+        } else {
+            LayerFit coarse(image, target, canvas, current, current.size(), frame);
+            for (i32 i = 0; i < batchSize * 3; ++i) {
+                auto shape = proposeShape(i);
+                auto fit = coarse.fit(shape);
+                if (fit.color.a)
+                    trials.push_back({shape, fit.errorDelta});
+            }
         }
 
         constexpr i32 maxFinalists = 8;

@@ -15,7 +15,7 @@ protected:
 
     void evaluate_impl(std::vector<Individual>& individuals) override;
     void evaluateTilesImpl(std::vector<Individual>& individuals, TileBatch const* changes) override;
-    void keepTilesImpl(std::size_t candidate) override;
+    void keepTilesImpl(std::size_t candidate, Individual const&) override;
 
 private:
     bool parallel;

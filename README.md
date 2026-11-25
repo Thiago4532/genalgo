@@ -118,6 +118,10 @@ On the Mona Lisa at 100 triangles, with seeds 173, 42, and 2025, the median time
 
 For 150 refinement rounds from the same 100-triangle draft, Nsight Systems recorded 128,220 rasterized blocks with the cache and 996,600 with a full render. Time in `rasterizeTiles` went from 20.84 to 3.26 ms.
 
+With CUDA, the cached search also keeps the accepted layers and their prepared edges on the device. A local evaluation uploads edited triangles and ranges of unchanged layers in one transfer. For batches of at least 192 proposed additions, CUDA samples the resident drawing and fits RGB and opacity while the CPU generates the remaining proposals. Finalists still go through the regular fitness engine. Vertex refinement stays on the CPU, where it was faster on the RTX 3060 Laptop.
+
+In 150 refinement rounds on the RTX 3060 Laptop, uploads to CUDA dropped from 6.34 MB to 1.15 MB after initialization. The default batch had the same median time per round across three seeds. At `--greedy-batch 256`, the refinement median went from 0.46 to 0.42 ms. The paired SVGs and checkpoints matched in both configurations.
+
 ### Pruning
 
 The greedy modes can remove triangles with `--prune-cost`. The search minimizes this score:

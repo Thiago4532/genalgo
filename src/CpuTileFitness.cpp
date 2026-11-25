@@ -122,7 +122,7 @@ void CpuFitnessEngine::evaluateTilesImpl(std::vector<Individual>& individuals, T
     tiled->evaluate(individuals, changes, parallel);
 }
 
-void CpuFitnessEngine::keepTilesImpl(std::size_t candidate) {
+void CpuFitnessEngine::keepTilesImpl(std::size_t candidate, Individual const&) {
     tiled->keep(candidate);
 }
 

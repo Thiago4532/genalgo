@@ -1,7 +1,11 @@
 #include "CudaFitnessEngine.hpp"
+#include "CudaDeviceBuffer.cuh"
+#include "CudaLayerFit.cuh"
+#include "CudaTriangles.cuh"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -18,109 +22,88 @@ constexpr i32 blockThreads = tileSide * tileSide;
 constexpr i32 warpSizeInThreads = 32;
 constexpr i32 warpsPerBlock = blockThreads / warpSizeInThreads;
 
-void cudaCheck(cudaError_t error, const char* operation) {
-    if (error != cudaSuccess)
-        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(error));
-}
-
-#define CUDA_CHECK(expr) cudaCheck(expr, #expr)
-
-template <typename T>
-class DeviceBuffer {
-    struct Deleter {
-        void operator()(T* ptr) const { cudaFree(ptr); }
-    };
-
-public:
-    void reserve(std::size_t count) {
-        if (count <= capacity)
-            return;
-        auto next = std::max(count, capacity + capacity / 2);
-        T* ptr = nullptr;
-        CUDA_CHECK(cudaMalloc(&ptr, next * sizeof(T)));
-        data.reset(ptr);
-        capacity = next;
-    }
-
-    T* get() const { return data.get(); }
-
-    void upload(T const* host, std::size_t count) {
-        if (count > 0)
-            CUDA_CHECK(cudaMemcpy(get(), host, count * sizeof(T), cudaMemcpyHostToDevice));
-    }
-
-    void download(T* host, std::size_t count) const {
-        CUDA_CHECK(cudaMemcpy(host, get(), count * sizeof(T), cudaMemcpyDeviceToHost));
-    }
-
-private:
-    std::unique_ptr<T, Deleter> data;
-    std::size_t capacity = 0;
-};
-
-struct TriangleInput {
-    int2 a, b, c;
-    Color color;
-};
-
 struct IndividualInfo {
     i32 offset;
     i32 size;
+    i32 firstSpan = 0;
+    i32 endSpan = 0;
 };
 
-template <typename I>
-struct Edge {
-    i32 x, y;
-    I constant;
-
-    __device__ I value(i32 px, i32 py) const {
-        return I(x) * px + I(y) * py + constant;
-    }
-
-    __device__ I maximum(i32 left, i32 top, i32 right, i32 bottom) const {
-        return value(x > 0 ? right : left, y > 0 ? bottom : top);
-    }
-
-    __device__ I minimum(i32 left, i32 top, i32 right, i32 bottom) const {
-        return value(x > 0 ? left : right, y > 0 ? top : bottom);
-    }
+struct LayerSpan {
+    // Nonnegative source offsets refer to resident layers. Complemented offsets refer to edits.
+    i32 source;
+    i32 end;
 };
 
-template <typename I>
-struct TileTriangle {
-    Edge<I> a, b, c;
-    float4 blend;
+struct BatchInput {
+    TriangleInput const* edits;
+    IndividualInfo const* drawings;
+    LayerSpan const* spans;
+    TileJob const* jobs;
 };
 
-template <typename I>
-__device__ Edge<I> makeEdge(int2 a, int2 b) {
-    return {a.y - b.y, b.x - a.x, I(a.x) * b.y - I(a.y) * b.x};
-}
+class BatchUpload {
+public:
+    void clear() { bytes.clear(); }
+
+    template <typename T>
+    std::size_t append(std::vector<T> const& values) {
+        auto offset = (bytes.size() + alignof(T) - 1) & ~(alignof(T) - 1);
+        auto size = values.size() * sizeof(T);
+        bytes.resize(offset + size);
+        if (size)
+            std::memcpy(bytes.data() + offset, values.data(), size);
+        return offset;
+    }
+
+    void upload() {
+        device.reserve(bytes.size());
+        device.upload(bytes.data(), bytes.size());
+    }
+
+    template <typename T>
+    T const* at(std::size_t offset) const { return reinterpret_cast<T const*>(device.get() + offset); }
+
+private:
+    std::vector<unsigned char> bytes;
+    DeviceBuffer<unsigned char> device;
+};
 
 template <typename I>
 __global__ void prepareTriangles(TriangleInput const* input, i32 count, int4* bounds, TileTriangle<I>* prepared) {
     i32 idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= count)
-        return;
-    auto [a, b, c, color] = input[idx];
-    auto ab = makeEdge<I>(a, b);
-    auto area = ab.value(c.x, c.y);
-    if (area == 0 || color.a == 0) {
-        bounds[idx] = make_int4(0, 0, -1, -1);
-        return;
-    }
-    if (area < 0) {
-        auto tmp = b;
-        b = c;
-        c = tmp;
-        ab = makeEdge<I>(a, b);
-    }
+    if (idx < count)
+        prepareTriangle(input[idx], bounds[idx], prepared[idx]);
+}
 
-    f32 alpha = color.a / 255.0f;
-    bounds[idx] = make_int4(min(a.x, min(b.x, c.x)), min(a.y, min(b.y, c.y)),
-                            max(a.x, max(b.x, c.x)), max(a.y, max(b.y, c.y)));
-    prepared[idx] = {ab, makeEdge<I>(b, c), makeEdge<I>(c, a),
-                     make_float4(alpha * color.r, alpha * color.g, alpha * color.b, 1.0f - alpha)};
+__global__ void assembleCandidates(IndividualInfo const* individuals, LayerSpan const* spans,
+                                   TriangleInput const* edits, int4 const* referenceBounds,
+                                   TileTriangle<i32> const* reference, int4* bounds,
+                                   TileTriangle<i32>* prepared) {
+    auto drawing = individuals[blockIdx.x];
+    for (i32 layer = threadIdx.x; layer < drawing.size; layer += blockDim.x) {
+        i32 start = 0;
+        for (i32 i = drawing.firstSpan; i < drawing.endSpan; ++i) {
+            auto span = spans[i];
+            if (layer < span.end) {
+                i32 output = drawing.offset + layer;
+                i32 relative = layer - start;
+                if (span.source >= 0) {
+                    bounds[output] = referenceBounds[span.source + relative];
+                    prepared[output] = reference[span.source + relative];
+                } else {
+                    prepareTriangle(edits[~span.source + relative], bounds[output], prepared[output]);
+                }
+                break;
+            }
+            start = span.end;
+        }
+    }
+}
+
+bool sameTriangle(Triangle const& a, Triangle const& b) {
+    return a.a.x == b.a.x && a.a.y == b.a.y && a.b.x == b.b.x && a.b.y == b.b.y &&
+           a.c.x == b.c.x && a.c.y == b.c.y && a.color.toRGBA() == b.color.toRGBA();
 }
 
 template <typename T>
@@ -166,7 +149,9 @@ __global__ void rasterizeTiles(
 
     i32 lane = threadIdx.x % warpSizeInThreads;
     i32 warp = threadIdx.x / warpSizeInThreads;
-    auto [base, count] = individuals[drawing];
+    auto entry = individuals[drawing];
+    i32 base = entry.offset;
+    i32 count = entry.size;
 
     __shared__ TileTriangle<I> sharedTriangles[blockThreads];
     __shared__ bool fullyCovered[blockThreads];
@@ -262,25 +247,38 @@ class CudaFitnessEngine::Engine {
 public:
     Engine();
     void evaluate(std::vector<Individual>& individuals, TileBatch const* changes = nullptr);
-    void keep(std::size_t candidate);
+    void keep(std::size_t candidate, Individual const& drawing);
+    bool prepareAdditions(std::size_t proposals);
+    void submitAdditions(Triangle const* shapes, std::size_t count) { layerFit->submit(shapes, count); }
+    void collectAdditions(std::vector<RgbaFit>& output);
 
 private:
     template <typename I>
     void rasterize(DeviceBuffer<TileTriangle<I>>& prepared, i32 triangleCount, i32 populationSize,
-                   std::vector<TileJob> const* changed);
+                   std::vector<TileJob> const* changed, BatchInput input);
+    void packEdits(Individual const& candidate, IndividualInfo& drawing, bool& narrow);
+    TriangleInput pack(Triangle const& triangle, bool& narrow) const;
 
     std::vector<TriangleInput> triangles;
     std::vector<IndividualInfo> info;
+    std::vector<LayerSpan> spans;
     std::vector<f64> fitness;
+    Individual referenceDrawing;
+    i32 referenceOffset = 0;
+    bool referenceNarrow = false;
+    bool lastNarrow = false;
+    std::unique_ptr<CudaLayerFit> layerFit;
     DeviceBuffer<TriangleInput> deviceTriangles;
     DeviceBuffer<IndividualInfo> deviceInfo;
+    BatchUpload packedUpload;
     DeviceBuffer<int4> bounds;
+    DeviceBuffer<int4> referenceBounds;
     DeviceBuffer<TileTriangle<i32>> prepared32;
+    DeviceBuffer<TileTriangle<i32>> referenceTriangles;
     DeviceBuffer<TileTriangle<i64>> prepared64;
     DeviceBuffer<float4> target;
     DeviceBuffer<f32> tileErrors;
     DeviceBuffer<f32> referenceErrors;
-    DeviceBuffer<TileJob> deviceJobs;
     DeviceBuffer<f64> deviceFitness;
 
     i32 width = globalCfg.targetImage.getWidth();
@@ -305,11 +303,11 @@ CudaFitnessEngine::Engine::Engine() {
 template <typename I>
 void CudaFitnessEngine::Engine::rasterize(
     DeviceBuffer<TileTriangle<I>>& prepared, i32 triangleCount, i32 populationSize,
-    std::vector<TileJob> const* changed
+    std::vector<TileJob> const* changed, BatchInput input
 ) {
     if (triangleCount > 0) {
         i32 blocks = (triangleCount - 1) / blockThreads + 1;
-        prepareTriangles<<<blocks, blockThreads>>>(deviceTriangles.get(), triangleCount, bounds.get(), prepared.get());
+        prepareTriangles<<<blocks, blockThreads>>>(input.edits, triangleCount, bounds.get(), prepared.get());
         CUDA_CHECK(cudaGetLastError());
     }
 
@@ -319,14 +317,56 @@ void CudaFitnessEngine::Engine::rasterize(
         CUDA_CHECK(cudaGetLastError());
         if (changed->empty())
             return;
-        rasterizeTiles<I, true><<<changed->size(), blockThreads>>>(bounds.get(), prepared.get(), deviceInfo.get(),
-            target.get(), width, height, tilesWide, tileCount, deviceJobs.get(), tileErrors.get());
+        rasterizeTiles<I, true><<<changed->size(), blockThreads>>>(bounds.get(), prepared.get(), input.drawings,
+            target.get(), width, height, tilesWide, tileCount, input.jobs, tileErrors.get());
     } else {
         dim3 grid(tileCount, populationSize);
-        rasterizeTiles<I, false><<<grid, blockThreads>>>(bounds.get(), prepared.get(), deviceInfo.get(),
+        rasterizeTiles<I, false><<<grid, blockThreads>>>(bounds.get(), prepared.get(), input.drawings,
             target.get(), width, height, tilesWide, tileCount, nullptr, tileErrors.get());
     }
     CUDA_CHECK(cudaGetLastError());
+}
+
+TriangleInput CudaFitnessEngine::Engine::pack(Triangle const& triangle, bool& narrow) const {
+    // Products and sums of edge coefficients fit in i32 within this coordinate range.
+    constexpr i32 limit = 16'383;
+    auto point = [&](Point<i32> p) {
+        narrow = narrow && p.x >= -limit && p.x <= limit && p.y >= -limit && p.y <= limit;
+        return make_int2(p.x, p.y);
+    };
+    return {point(triangle.a), point(triangle.b), point(triangle.c), triangle.color};
+}
+
+void CudaFitnessEngine::Engine::packEdits(Individual const& candidate, IndividualInfo& drawing, bool& narrow) {
+    drawing.firstSpan = static_cast<i32>(spans.size());
+    i32 referenceIndex = 0;
+    i32 previousSource = 0;
+    for (i32 i = 0; i < candidate.size(); ++i) {
+        i32 match = referenceIndex;
+        // Greedy candidates remove at most three layers. A short lookahead recovers the shared suffix.
+        auto end = std::min(referenceIndex + 4, referenceDrawing.size());
+        while (match < end && !sameTriangle(referenceDrawing[match], candidate[i]))
+            ++match;
+
+        i32 source;
+        if (match < end) {
+            source = match;
+            referenceIndex = match + 1;
+        } else {
+            source = ~static_cast<i32>(triangles.size());
+            triangles.push_back(pack(candidate[i], narrow));
+            if (referenceIndex < referenceDrawing.size())
+                ++referenceIndex;
+        }
+        bool continues = i > 0 && ((source >= 0 && previousSource >= 0 && source == previousSource + 1) ||
+                                   (source < 0 && previousSource < 0 && source == previousSource - 1));
+        if (continues)
+            spans.back().end = i + 1;
+        else
+            spans.push_back({source, i + 1});
+        previousSource = source;
+    }
+    drawing.endSpan = static_cast<i32>(spans.size());
 }
 
 void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals, TileBatch const* changes) {
@@ -341,54 +381,76 @@ void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals, T
     if (changed && (changed->size() >= fullTileCount * 3 / 4 ||
                     changed->size() > std::numeric_limits<i32>::max()))
         changed = nullptr;
-    // Products and sums of edge coefficients fit in i32 within this coordinate range.
-    constexpr i32 narrowLimit = 16383;
-    bool narrow = width <= narrowLimit + 1 && height <= narrowLimit + 1;
+    bool narrow = width <= 16'384 && height <= 16'384;
+    bool reuseLayers = changes && referenceNarrow;
+    i32 triangleCount = 0;
     {
         ProfilerGuard guard("cudaFitness:prepare", "Prepare");
         info.resize(populationSize);
         fitness.resize(populationSize);
         triangles.clear();
-        auto pack = [&](Point<i32> p) {
-            narrow = narrow && p.x >= -narrowLimit && p.x <= narrowLimit &&
-                               p.y >= -narrowLimit && p.y <= narrowLimit;
-            return make_int2(p.x, p.y);
-        };
+        spans.clear();
         for (i32 i = 0; i < populationSize; ++i) {
             auto const& individual = individuals[i];
-            if (triangles.size() + individual.size() > std::numeric_limits<i32>::max())
+            if (individual.size() > std::numeric_limits<i32>::max() - triangleCount)
                 throw std::runtime_error("CUDA triangle count exceeds the supported range");
-            info[i] = {static_cast<i32>(triangles.size()), individual.size()};
-            for (auto const& t : individual)
-                triangles.push_back({pack(t.a), pack(t.b), pack(t.c), t.color});
+            info[i] = {triangleCount, individual.size()};
+            triangleCount += individual.size();
+            if (reuseLayers)
+                packEdits(individual, info[i], narrow);
+        }
+        if (!reuseLayers || !narrow || triangles.size() > std::size_t(triangleCount) / 2) {
+            reuseLayers = false;
+            triangles.clear();
+            for (auto const& drawing : individuals)
+                for (auto const& triangle : drawing)
+                    triangles.push_back(pack(triangle, narrow));
         }
     }
+    lastNarrow = narrow;
 
+    BatchInput input{};
     {
         ProfilerGuard guard("cudaFitness:upload", "Upload");
-        deviceTriangles.reserve(triangles.size());
-        bounds.reserve(triangles.size());
-        deviceInfo.reserve(populationSize);
+        bounds.reserve(triangleCount);
         tileErrors.reserve(fullTileCount);
         deviceFitness.reserve(populationSize);
         if (narrow)
-            prepared32.reserve(triangles.size());
+            prepared32.reserve(triangleCount);
         else
-            prepared64.reserve(triangles.size());
-        deviceTriangles.upload(triangles.data(), triangles.size());
-        deviceInfo.upload(info.data(), info.size());
-        if (changed) {
-            deviceJobs.reserve(changed->size());
-            deviceJobs.upload(changed->data(), changed->size());
+            prepared64.reserve(triangleCount);
+        if (changes) {
+            packedUpload.clear();
+            auto triangleOffset = packedUpload.append(triangles);
+            auto drawingOffset = packedUpload.append(info);
+            auto spanOffset = reuseLayers ? packedUpload.append(spans) : 0;
+            auto tileOffset = changed ? packedUpload.append(*changed) : 0;
+            packedUpload.upload();
+            input = {packedUpload.at<TriangleInput>(triangleOffset), packedUpload.at<IndividualInfo>(drawingOffset),
+                     reuseLayers ? packedUpload.at<LayerSpan>(spanOffset) : nullptr,
+                     changed ? packedUpload.at<TileJob>(tileOffset) : nullptr};
+        } else {
+            deviceTriangles.reserve(triangles.size());
+            deviceInfo.reserve(populationSize);
+            deviceTriangles.upload(triangles.data(), triangles.size());
+            deviceInfo.upload(info.data(), info.size());
+            input = {deviceTriangles.get(), deviceInfo.get(), nullptr, nullptr};
         }
     }
 
     {
         ProfilerGuard guard("cudaFitness:kernels", "Kernels and download");
+        if (reuseLayers && triangleCount) {
+            auto residentBounds = referenceDrawing.size() ? referenceBounds.get() + referenceOffset : nullptr;
+            auto residentLayers = referenceDrawing.size() ? referenceTriangles.get() + referenceOffset : nullptr;
+            assembleCandidates<<<populationSize, 128>>>(input.drawings, input.spans, input.edits,
+                residentBounds, residentLayers, bounds.get(), prepared32.get());
+            CUDA_CHECK(cudaGetLastError());
+        }
         if (narrow)
-            rasterize(prepared32, triangles.size(), populationSize, changed);
+            rasterize(prepared32, reuseLayers ? 0 : triangleCount, populationSize, changed, input);
         else
-            rasterize(prepared64, triangles.size(), populationSize, changed);
+            rasterize(prepared64, triangleCount, populationSize, changed, input);
         reduceTileErrors<<<populationSize, blockThreads>>>(tileErrors.get(), tileCount, deviceFitness.get());
         CUDA_CHECK(cudaGetLastError());
         deviceFitness.download(fitness.data(), fitness.size());
@@ -398,11 +460,32 @@ void CudaFitnessEngine::Engine::evaluate(std::vector<Individual>& individuals, T
         individuals[i].setFitness(std::pow(fitness[i], 0.7));
 }
 
-void CudaFitnessEngine::Engine::keep(std::size_t candidate) {
-    referenceErrors.reserve(tileCount);
-    auto source = tileErrors.get() + candidate * tileCount;
-    CUDA_CHECK(cudaMemcpyAsync(referenceErrors.get(), source, std::size_t(tileCount) * sizeof(f32),
-                               cudaMemcpyDeviceToDevice));
+void CudaFitnessEngine::Engine::keep(std::size_t candidate, Individual const& drawing) {
+    referenceErrors.retain(tileErrors.get() + candidate * tileCount, tileCount);
+    referenceNarrow = lastNarrow;
+    if (referenceNarrow) {
+        referenceDrawing = drawing;
+        referenceOffset = info[candidate].offset;
+        std::swap(referenceTriangles, prepared32);
+        std::swap(referenceBounds, bounds);
+    }
+}
+
+bool CudaFitnessEngine::Engine::prepareAdditions(std::size_t proposals) {
+    if (!referenceNarrow || proposals < 192)
+        return false;
+    if (!layerFit)
+        layerFit = std::make_unique<CudaLayerFit>(globalCfg.targetImage);
+    i32 count = referenceDrawing.size();
+    auto residentBounds = count ? referenceBounds.get() + referenceOffset : nullptr;
+    auto residentLayers = count ? referenceTriangles.get() + referenceOffset : nullptr;
+    layerFit->prepare(count, residentBounds, residentLayers, target.get(), proposals);
+    return true;
+}
+
+void CudaFitnessEngine::Engine::collectAdditions(std::vector<RgbaFit>& output) {
+    ProfilerGuard guard("cuda:layer-additions", "Collect GPU addition fits");
+    layerFit->collect(output);
 }
 
 CudaFitnessEngine::CudaFitnessEngine() : impl(std::make_unique<Engine>()) {}
@@ -416,8 +499,20 @@ void CudaFitnessEngine::evaluateTilesImpl(std::vector<Individual>& individuals, 
     impl->evaluate(individuals, changes);
 }
 
-void CudaFitnessEngine::keepTilesImpl(std::size_t candidate) {
-    impl->keep(candidate);
+void CudaFitnessEngine::keepTilesImpl(std::size_t candidate, Individual const& drawing) {
+    impl->keep(candidate, drawing);
+}
+
+bool CudaFitnessEngine::prepareLayerAdditions(std::size_t count) {
+    return impl->prepareAdditions(count);
+}
+
+void CudaFitnessEngine::submitLayerAdditions(Triangle const* shapes, std::size_t count) {
+    impl->submitAdditions(shapes, count);
+}
+
+void CudaFitnessEngine::collectLayerAdditions(std::vector<RgbaFit>& output) {
+    impl->collectAdditions(output);
 }
 
 GA_NAMESPACE_END
