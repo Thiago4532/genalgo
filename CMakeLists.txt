@@ -61,4 +61,19 @@ target_link_libraries(genalgo
   genalgoIncludes
 )
 
+include(CTest)
+if(BUILD_TESTING)
+  find_package(Python3 QUIET COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME genalgo_cpu_regression
+      COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/regression.py $<TARGET_FILE:genalgo>)
+    set_tests_properties(genalgo_cpu_regression PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4")
+    option(GENALGO_TEST_CUDA "Run CUDA regression tests on the local GPU" OFF)
+    if(GENALGO_TEST_CUDA)
+      add_test(NAME genalgo_cuda_regression
+        COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/regression.py $<TARGET_FILE:genalgo> --cuda)
+    endif()
+  endif()
+endif()
+
 # vim: et ts=8 sts=2 sw=2

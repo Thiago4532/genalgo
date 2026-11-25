@@ -1,0 +1,160 @@
+"""Exercise the command line with deterministic images and checkpoint fixtures."""
+
+import json
+import math
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+
+
+def run(image, *options, engine="ST", status=0):
+    args = [EXE, "-i", str(image), "--no-render", "-e", engine, *map(str, options)]
+    result = subprocess.run(args, capture_output=True, text=True, timeout=40)
+    assert result.returncode == status, (args, result.returncode, result.stderr)
+    return result.stdout, result.stderr
+
+
+def image_file(path, width, height, pixels):
+    data = bytes(component for pixel in pixels for component in pixel)
+    path.write_bytes(f"P6\n{width} {height}\n255\n".encode() + data)
+    return path
+
+
+def point(x, y):
+    return {"x": x, "y": y}
+
+
+def triangle(a, b, c, color):
+    return dict(
+        a=point(*a), b=point(*b), c=point(*c),
+        color=dict(zip("rgba", color))
+    )
+
+
+def checkpoint(path, population, width, height):
+    path.write_text(json.dumps({
+        "seed": 173, "generation": 1, "size": point(width, height),
+        "population": population,
+    }))
+    return path
+
+
+def expected_fitness(pixels, width, height, triangles):
+    def edge(a, b, x, y):
+        return (b["x"] - a["x"]) * (y - a["y"]) - (b["y"] - a["y"]) * (x - a["x"])
+
+    def pixel_error(x, y):
+        result = [0.0, 0.0, 0.0]
+        for t in triangles:
+            a, b, c = (t[key] for key in "abc")
+            if edge(a, b, c["x"], c["y"]) == 0:
+                continue
+            edges = [edge(a, b, x, y), edge(b, c, x, y), edge(c, a, x, y)]
+            if min(edges) >= 0 or max(edges) <= 0:
+                alpha = t["color"]["a"] / 255
+                result = [v * (1 - alpha) + t["color"][ch] * alpha for v, ch in zip(result, "rgb")]
+        return sum((a - b) ** 2 for a, b in zip(result, pixels[y * width + x]))
+
+    def neighbor_difference(x, y):
+        pixel = pixels[y * width + x]
+        neighbors = [
+            pixels[ny * width + nx]
+            for ny in range(max(0, y - 5), min(height, y + 6))
+            for nx in range(max(0, x - 5), min(width, x + 6))
+            if (nx, ny) != (x, y)
+        ]
+        return sum(sum((a - b) ** 2 for a, b in zip(n, pixel)) for n in neighbors) / max(1, len(neighbors))
+
+    differences = [neighbor_difference(x, y) for y in range(height) for x in range(width)]
+    largest = max(differences)
+    error = sum(
+        pixel_error(x, y) * (2 - differences[y * width + x] / largest if largest else 1)
+        for y in range(height) for x in range(width)
+    )
+    return error ** 0.7
+
+
+def check_score(root, width, height, pixels, triangles):
+    image = image_file(root / "target.ppm", width, height, pixels)
+    state = checkpoint(root / "state.json", [triangles], width, height)
+    expected = expected_fitness(pixels, width, height, triangles)
+    for engine in ENGINES:
+        out, _ = run(image, "-gi", state, "--no-breed", "--generations", 1, "--period", 1, engine=engine)
+        match = re.search(r"Best individual: \d+ ([\d.]+)", out)
+        assert match and math.isclose(float(match[1]), expected, rel_tol=4e-7, abs_tol=0.006), (engine, out, expected)
+
+
+def fitness_tests(root):
+    for width, height in [(16, 16), (17, 16), (16, 17), (17, 17), (31, 9), (1, 1)]:
+        pixels = [((x * 17 + y) % 256, (y * 13 + x) % 256, 110)
+                  for y in range(height) for x in range(width)]
+        check_score(root, width, height, pixels, [])
+    check_score(root, 1, 1, [(0, 0, 0)], [])
+
+    width, height = 17, 17
+    pixels = [(89, 12, 255)] * (width * height)
+    red = triangle((-1, 0), (16, 3), (0, 15), (255, 0, 10, 170))
+    blue = triangle((1, 1), (7, 16), (16, 0), (0, 10, 240, 120))
+    point_triangle = triangle((1, 1), (1, 1), (1, 1), (255, 255, 255, 255))
+    large = triangle((-100000, -100000), (100000, 0), (0, 100000), (0, 120, 90, 60))
+    check_score(root, width, height, pixels, [red, blue, point_triangle])
+    check_score(root, width, height, pixels, [blue, red] * 155 + [large])
+    check_score(root, width, height, pixels, [red, blue] * 155)
+
+
+def evolution_tests(root):
+    exe_help = subprocess.run([EXE, "--help"], capture_output=True, text=True)
+    assert exe_help.returncode == 0
+    width, height = 17, 17
+    image = image_file(root / "target.ppm", width, height, [(10, 90, 170)] * (width * height))
+    short = [triangle((1, 0), (12, 2), (0, 9), (10, 90, 170, 170))]
+    long = [triangle((0, 1), (11, 6), (1, 8), (19, 130, 140, 0))] * 100
+    population = [[], short, long, [], short]
+    old = checkpoint(root / "original.json", population, width, height)
+    data = json.loads(old.read_text())
+    del data["size"]
+    old.write_text(json.dumps(data).replace('"seed":', '"seed" :'))
+
+    first = root / "first.json"
+    resumed = root / "resumed.json"
+    continuous = root / "continuous.json"
+    output, _ = run(image, "-gi", old, "-go", first, "--generations", 9, "--period", 1)
+    assert "Seed 173" in output
+    run(image, "-gi", first, "-go", resumed, "--generations", 11)
+    run(image, "-gi", old, "-go", continuous, "--generations", 20)
+    assert json.loads(resumed.read_text()) == json.loads(continuous.read_text())
+    output, _ = run(image, "-gi", first, "--seed", 42, "--generations", 1, "--period", 1)
+    assert "Seed 42" in output
+
+    _, err = run(image, "--period", 4294967296, status=1)
+    assert "Invalid period" in err
+    previous = old.read_bytes()
+    _, err = run(image, "-gi", old, "-o", old, status=1)
+    assert "Output files must be separate" in err and old.read_bytes() == previous
+    existing = root / "existing"
+    existing.mkdir()
+    run(image, "-gi", old, "-go", existing, "--generations", 1, status=1)
+    assert existing.is_dir() and not list(root.glob("existing.tmp.*"))
+    old.write_text('{"seed":-}')
+    _, err = run(image, "-gi", old, status=1)
+    assert "Expected number" in err
+
+    checkpoint(old, population, width, height)
+    frozen = root / "frozen.json"
+    svg = root / "result.svg"
+    run(image, "-gi", old, "-go", frozen, "-o", svg, "--no-breed", "--generations", 10001, "--period", 0)
+    assert json.loads(frozen.read_text())["population"] == population
+    background = ElementTree.parse(svg).getroot()[0]
+    assert background.tag.endswith("}rect") and background.get("fill") == "#000"
+
+
+EXE = str(Path(sys.argv[1]).resolve())
+ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
+with TemporaryDirectory(prefix="genalgo-test-") as temp:
+    root = Path(temp)
+    fitness_tests(root)
+    if "ST" in ENGINES:
+        evolution_tests(root)
