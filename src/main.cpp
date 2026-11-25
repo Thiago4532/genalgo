@@ -34,11 +34,6 @@
 
 GA_NAMESPACE_BEGIN
 
-static void setTriangleLimit(SearchMode mode, u32 savedLimit = 0) {
-    u32 defaultLimit = isGreedy(mode) ? GlobalConfig::defaultGreedyTriangles : GlobalConfig::maxSupportedTriangles;
-    globalCfg.maxTriangles = globalCfg.requestedMaxTriangles.value_or(savedLimit ? savedLimit : defaultLimit);
-}
-
 static bool readState(Population& pop, i64& nGen) {
     if (!globalCfg.inputFilename)
         return false;
@@ -76,7 +71,10 @@ static bool readState(Population& pop, i64& nGen) {
         throw std::runtime_error("Checkpoint search mode differs from --search");
     if (!globalCfg.searchMode)
         globalCfg.searchMode = savedMode;
-    setTriangleLimit(savedMode, state.maxTriangles);
+    // Genetic checkpoints from before the limit was saved used a ceiling of 1100.
+    constexpr u32 legacyGeneticLimit = 1100;
+    globalCfg.maxTriangles = globalCfg.requestedMaxTriangles.value_or(
+        state.maxTriangles ? state.maxTriangles : legacyGeneticLimit);
     if (isGreedy(savedMode)) {
         if (individuals.size() != 1)
             throw std::runtime_error("Greedy checkpoint must contain exactly one drawing");
@@ -148,8 +146,6 @@ int main() {
     bool resumed = readState(pop, nGen);
     auto searchMode = globalCfg.searchMode.value_or(SearchMode::genetic);
     bool greedyMode = isGreedy(searchMode);
-    if (!resumed)
-        setTriangleLimit(searchMode);
     if (!greedyMode && globalCfg.greedyBatch)
         throw std::runtime_error("--greedy-batch requires --search greedy or greedy-gradient");
 

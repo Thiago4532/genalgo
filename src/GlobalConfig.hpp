@@ -48,7 +48,7 @@ struct GlobalConfig {
     std::optional<u32> greedyBatch;
     std::optional<u32> requestedMaxTriangles;
     static constexpr u32 defaultGreedyBatch = 64;
-    static constexpr u32 defaultGreedyTriangles = 100;
+    static constexpr u32 defaultMaxTriangles = 500;
     static constexpr u32 maxGreedyBatch = 1024;
     static constexpr u32 maxSupportedTriangles = 1100;
 

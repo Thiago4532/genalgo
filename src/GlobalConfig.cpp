@@ -37,8 +37,8 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
     std::fprintf(out, "  --search <mode>          Search mode: genetic (default), greedy, or greedy-gradient\n");
     std::fprintf(out, "  --greedy-batch <n>       Maximum proposals per greedy round (default = %u)\n", GlobalConfig::defaultGreedyBatch);
-    std::fprintf(out, "  --max-triangles <n>      Triangle limit per drawing (default = %u genetic, %u greedy)\n",
-                 GlobalConfig::maxSupportedTriangles, GlobalConfig::defaultGreedyTriangles);
+    std::fprintf(out, "  --max-triangles <n>      Triangle limit per drawing (default = %u)\n",
+                 GlobalConfig::defaultMaxTriangles);
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
     std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
     std::fprintf(out, "  --no-render              Disable rendering\n");
@@ -235,7 +235,7 @@ void GlobalConfig::loadConstants() {
 
     // Number of triangles in each individual
     numTriangles = 100;
-    maxTriangles = maxSupportedTriangles;
+    maxTriangles = requestedMaxTriangles.value_or(defaultMaxTriangles);
 
     // Number of elite individuals
     eliteSize = 2;

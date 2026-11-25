@@ -126,6 +126,7 @@ def evolution_tests(root):
     run(image, "-gi", first, "-go", resumed, "--generations", 11)
     run(image, "-gi", old, "-go", continuous, "--generations", 20)
     assert json.loads(resumed.read_text()) == json.loads(continuous.read_text())
+    assert json.loads(continuous.read_text())["maxTriangles"] == 1100
     output, _ = run(image, "-gi", first, "--seed", 42, "--generations", 1, "--period", 1)
     assert "Seed 42" in output
 
@@ -247,6 +248,14 @@ def genetic_triangle_limit_test(root, engine):
     assert json.loads(first.read_text())["maxTriangles"] == 500
 
 
+def default_triangle_limit_test(root):
+    image = image_file(root / "default-limit.ppm", 9, 7, [(75, 105, 170)] * (9 * 7))
+    saved = root / "default-limit.json"
+    for mode in ("genetic", "greedy", "greedy-gradient"):
+        run(image, "--search", mode, "--no-breed", "--generations", 1, "-go", saved)
+        assert json.loads(saved.read_text())["maxTriangles"] == 500
+
+
 EXE = str(Path(sys.argv[1]).resolve())
 ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
 with TemporaryDirectory(prefix="genalgo-test-") as temp:
@@ -254,6 +263,7 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     fitness_tests(root)
     if "ST" in ENGINES:
         evolution_tests(root)
+        default_triangle_limit_test(root)
     for mode in ("greedy", "greedy-gradient"):
         greedy_tests(root, ENGINES[0], mode)
     greedy_color_refit_test(root, ENGINES[0])
