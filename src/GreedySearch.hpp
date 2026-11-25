@@ -11,12 +11,17 @@ class Image;
 
 class GreedySearch {
 public:
+    enum class RemovalSearch { all, random, ranked };
+
     GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
                  bool useGradient, bool allowPruning);
 
     void step(Individual& current, FitnessEngine& engine, i64 round);
     void grow(Individual& current, FitnessEngine& engine);
-    void removeBestLayer(Individual& current, FitnessEngine& engine, bool exhaustive);
+    void growFitted(Individual& current, FitnessEngine& engine);
+    void polishLayers(Individual& current, FitnessEngine& engine);
+    void openRegion(Individual& current);
+    void removeBestLayer(Individual& current, FitnessEngine& engine, RemovalSearch mode);
     void refitAllColors(Individual& current, FitnessEngine& engine);
     void resetCanvas(Individual const& current);
     Population const& getCandidates() const { return proposals; }
@@ -25,7 +30,8 @@ private:
     void updateCanvas(Individual const& current, PixelBounds dirty);
     void computeResiduals();
     std::discrete_distribution<i32> pickResidualTiles();
-    Triangle proposeTriangle(i32 tile, i32 triangleCount) const;
+    Triangle proposeTriangle(i32 tile, i32 triangleCount, bool elongated = false) const;
+    Triangle proposeFromResidual(i32 tile, i32 triangleCount) const;
     template <typename Sample>
     void fitColor(Triangle& triangle, Sample sample) const;
     void proposeAddition(Individual const& current, std::discrete_distribution<i32>& picker, i32 trial);
@@ -37,6 +43,7 @@ private:
     void refineTriangle(Triangle& triangle, bool atLimit) const;
     void addCandidate(Individual candidate, PixelBounds dirty, bool appended = false);
     void prepare(Individual& current, FitnessEngine& engine);
+    void acceptBestAddition(Individual& current, FitnessEngine& engine);
 
     struct Change {
         PixelBounds dirty;

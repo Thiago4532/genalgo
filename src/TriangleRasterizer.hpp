@@ -59,6 +59,21 @@ public:
         return ab.at(x, y) >= 0 && bc.at(x, y) >= 0 && ca.at(x, y) >= 0;
     }
 
+    // Clip an inclusive pixel span against the three half-planes of the triangle.
+    bool clipRow(i32 y, i32& left, i32& right) const {
+        for (auto const* edge : {&ab, &bc, &ca}) {
+            auto start = edge->at(left, y);
+            auto end = edge->at(right, y);
+            if (start < 0 && end < 0)
+                return false;
+            if (start < 0)
+                left += static_cast<i32>(1 + (-start - 1) / edge->dx);
+            else if (end < 0)
+                right -= static_cast<i32>(1 + (-end - 1) / -edge->dx);
+        }
+        return true;
+    }
+
     PixelBounds bounds;
 };
 

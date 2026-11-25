@@ -50,6 +50,7 @@ add_executable(genalgo
   src/GreedySearch.cpp
   src/BufferedSearch.cpp
   src/ColorRefit.cpp
+  src/LayerFit.cpp
 )
 
 target_compile_features(genalgo PRIVATE cxx_std_20)
@@ -62,6 +63,7 @@ target_link_libraries(genalgo
   cudaFitnessEngine
   cpuFitnessEngine
   genalgoIncludes
+  OpenMP::OpenMP_CXX
 )
 
 include(CTest)
@@ -70,6 +72,11 @@ if(BUILD_TESTING)
   target_compile_features(genalgo_triangle_gradient_test PRIVATE cxx_std_20)
   target_link_libraries(genalgo_triangle_gradient_test PRIVATE genalgoIncludes)
   add_test(NAME genalgo_triangle_gradient COMMAND genalgo_triangle_gradient_test)
+
+  add_executable(genalgo_layer_fit_test tests/layer_fit.cpp src/LayerFit.cpp src/Image.cpp)
+  target_compile_features(genalgo_layer_fit_test PRIVATE cxx_std_20)
+  target_link_libraries(genalgo_layer_fit_test PRIVATE genalgoIncludes sfml-graphics)
+  add_test(NAME genalgo_layer_fit COMMAND genalgo_layer_fit_test)
 
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)

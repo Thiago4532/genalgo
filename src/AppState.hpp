@@ -87,8 +87,8 @@ struct AppState {
             throw json_deserialize_exception("Checkpoint pruning cost is out of range");
         if (!greedy && (hasBatch || hasPruneCost))
             throw json_deserialize_exception("Greedy settings require a greedy checkpoint");
-        if (self.buffered && mode != SearchMode::greedyBuffered)
-            throw json_deserialize_exception("Buffered state requires a greedy-buffered checkpoint");
+        if (self.buffered && !usesBufferedSearch(mode.value_or(SearchMode::genetic)))
+            throw json_deserialize_exception("Buffered state requires a buffered search mode");
     }
 };
 

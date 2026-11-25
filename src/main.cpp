@@ -99,14 +99,17 @@ static bool readState(Population& pop, i64& nGen, std::optional<BufferedState>& 
                 throw std::runtime_error("Checkpoint vertex exceeds the supported coordinate range");
         }
     };
-    bool bufferedMode = globalCfg.searchMode == SearchMode::greedyBuffered;
-    bool resumeDraft = bufferedMode && state.buffered && state.maxTriangles == u32(globalCfg.maxTriangles);
+    auto mode = globalCfg.searchMode.value_or(savedMode);
+    bool bufferedMode = usesBufferedSearch(mode);
+    bool resumeDraft = bufferedMode && savedMode == mode && state.buffered
+        && state.maxTriangles == u32(globalCfg.maxTriangles);
     auto importLimit = bufferedMode && !resumeDraft && !globalCfg.breedDisabled
         ? i32(GlobalConfig::maxSupportedTriangles) : globalCfg.maxTriangles;
     for (auto const& individual : individuals)
         validateDrawing(individual, importLimit);
     if (resumeDraft) {
-        BufferedSearch::validate(*state.buffered, globalCfg.maxTriangles);
+        bool adaptive = savedMode == SearchMode::greedyAdaptive;
+        BufferedSearch::validate(*state.buffered, globalCfg.maxTriangles, adaptive);
         validateDrawing(state.buffered->draft,
                         std::max(BufferedSearch::peakLimit(globalCfg.maxTriangles),
                                  i32(GlobalConfig::maxSupportedTriangles)));
@@ -181,11 +184,12 @@ int main() {
         if (!resumed)
             drawings.emplace_back();
         if (!globalCfg.breedDisabled) {
-            if (searchMode == SearchMode::greedyBuffered) {
+            if (usesBufferedSearch(searchMode)) {
+                bool adaptive = searchMode == SearchMode::greedyAdaptive;
                 if (!buffer)
-                    buffer = BufferedSearch::start(drawings.front(), globalCfg.maxTriangles);
+                    buffer = BufferedSearch::start(drawings.front(), globalCfg.maxTriangles, adaptive);
                 buffered.emplace(globalCfg.targetImage, *buffer, *globalCfg.greedyBatch,
-                                 globalCfg.maxTriangles, pruneCost > 0);
+                                 globalCfg.maxTriangles, pruneCost > 0, adaptive);
             } else {
                 greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, globalCfg.maxTriangles,
                                searchMode == SearchMode::greedyGradient, pruneCost > 0);

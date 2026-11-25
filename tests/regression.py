@@ -289,7 +289,9 @@ def greedy_pruning_test(root, engine):
     assert json.loads(resumed.read_text())["population"] == [[]]
 
 
-def buffered_search_test(root, engine):
+def buffered_search_test(root, engine, mode):
+    root = root / mode
+    root.mkdir()
     width, height = 31, 23
     image = image_file(root / "buffered.ppm", width, height, [
         (24 + 7 * x, 28 + 8 * y, 20 + 3 * x + 4 * y) for y in range(height) for x in range(width)
@@ -299,7 +301,7 @@ def buffered_search_test(root, engine):
     resumed = root / "buffered-resumed.json"
     continuous = root / "buffered-continuous.json"
     limit = 12
-    options = ["--search", "greedy-buffered", "--max-triangles", limit, "--greedy-batch", 12,
+    options = ["--search", mode, "--max-triangles", limit, "--greedy-batch", 12,
                "--seed", 42, "--period", 1]
     run(image, *options, "--generations", 16, "-go", first, "-o", svg, engine=engine)
     checkpoint_data = json.loads(first.read_text())
@@ -317,10 +319,15 @@ def buffered_search_test(root, engine):
     run(image, "-gi", first, "--search", "greedy-gradient", "--generations", 1,
         "-go", resumed, engine=engine)
     assert "buffered" not in json.loads(resumed.read_text())
-    run(image, "-gi", resumed, "--search", "greedy-buffered", "--max-triangles", 4,
+    run(image, "-gi", resumed, "--search", mode, "--max-triangles", 4,
         "--generations", 1, "-go", continuous, engine=engine)
     imported = json.loads(continuous.read_text())
     assert len(imported["population"][0]) <= 4 < len(imported["buffered"]["draft"])
+
+    if mode == "greedy-adaptive":
+        run(image, "-gi", resumed, "--search", mode, "--generations", 1, "-go", continuous, engine=engine)
+        warm_start = json.loads(continuous.read_text())["buffered"]
+        assert warm_start["phase"] == 3 and len(warm_start["draft"]) == limit
 
 
 def buffered_color_refit_test(root, engine):
@@ -357,5 +364,6 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     greedy_vertex_gradient_test(root, ENGINES[0])
     genetic_triangle_limit_test(root, ENGINES[0])
     greedy_pruning_test(root, ENGINES[0])
-    buffered_search_test(root, ENGINES[0])
+    for mode in ("greedy-buffered", "greedy-adaptive"):
+        buffered_search_test(root, ENGINES[0], mode)
     buffered_color_refit_test(root, ENGINES[0])

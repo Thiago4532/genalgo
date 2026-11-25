@@ -3,6 +3,7 @@
 #include "ColorRefit.hpp"
 #include "FitnessEngine.hpp"
 #include "Image.hpp"
+#include "LayerFit.hpp"
 #include "PoorProfiler.hpp"
 #include "SoftTriangle.hpp"
 #include "globalRNG.hpp"
@@ -11,6 +12,8 @@
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <optional>
+#include <omp.h>
 #include <span>
 
 GA_NAMESPACE_BEGIN
@@ -136,6 +139,68 @@ struct RemovedLayers {
     PixelBounds dirty = emptyBounds;
 };
 
+struct FittedLayer {
+    Triangle triangle{};
+    f64 error = 0;
+};
+
+PixelBounds layerNeighborhood(Triangle const& triangle, PixelBounds frame, i32 padding) {
+    auto bounds = TriangleCoverage(triangle).bounds;
+    return PixelBounds{bounds.left - padding, bounds.top - padding, bounds.right + padding,
+                       bounds.bottom + padding}.intersect(frame);
+}
+
+FittedLayer fitLayerGeometry(LayerFit const& fit, FittedLayer best, PixelBounds region, i32 jump) {
+    for (i32 step = jump; step > 0; step /= 2) {
+        for (i32 pass = 0; pass < 2; ++pass) {
+            auto start = best;
+            auto tryMove = [&](u32 verticesToMove, Point<i32> direction) {
+                auto shape = start.triangle;
+                std::array vertices{&shape.a, &shape.b, &shape.c};
+                bool moved = false;
+                for (i32 i = 0; i < 3; ++i) {
+                    if (verticesToMove & (1u << i)) {
+                        auto& p = *vertices[i];
+                        i32 x = std::clamp(p.x + direction.x, region.left, region.right);
+                        i32 y = std::clamp(p.y + direction.y, region.top, region.bottom);
+                        moved |= x != p.x || y != p.y;
+                        p = {x, y};
+                    }
+                }
+                if (!moved)
+                    return;
+                auto result = fit.fit(shape);
+                if (result.errorDelta < best.error) {
+                    shape.color = result.color;
+                    best = {shape, result.errorDelta};
+                }
+            };
+            for (auto direction : {Point<i32>(-step, 0), Point<i32>(step, 0),
+                                   Point<i32>(0, -step), Point<i32>(0, step)})
+                for (u32 vertices : {1u, 2u, 4u, 7u})
+                    tryMove(vertices, direction);
+
+            // Moving both endpoints together lets an edge slide without rotating.
+            auto vertices = std::array{start.triangle.a, start.triangle.b, start.triangle.c};
+            for (i32 i = 0; i < 3; ++i) {
+                i32 next = (i + 1) % 3;
+                auto edge = vertices[next] - vertices[i];
+                i32 longest = std::max(std::abs(edge.x), std::abs(edge.y));
+                if (!longest)
+                    continue;
+                i32 dx = std::lround(f64(step) * edge.y / longest);
+                i32 dy = std::lround(-f64(step) * edge.x / longest);
+                u32 mask = (1u << i) | (1u << next);
+                tryMove(mask, {dx, dy});
+                tryMove(mask, {-dx, -dy});
+            }
+            if (start.error == best.error)
+                break;
+        }
+    }
+    return best;
+}
+
 RemovedLayers withoutLayers(Individual const& current, std::span<i32 const> removed) {
     RemovedLayers result;
     result.drawing.reserve(current.size() - removed.size());
@@ -219,7 +284,7 @@ std::discrete_distribution<i32> GreedySearch::pickResidualTiles() {
     return {};
 }
 
-Triangle GreedySearch::proposeTriangle(i32 tile, i32 triangleCount) const {
+Triangle GreedySearch::proposeTriangle(i32 tile, i32 triangleCount, bool elongated) const {
     i32 left = (tile % tilesWide) * tileSide;
     i32 top = (tile / tilesWide) * tileSide;
     i32 x = randomI32(left, std::min(left + tileSide - 1, frame.right));
@@ -228,11 +293,73 @@ Triangle GreedySearch::proposeTriangle(i32 tile, i32 triangleCount) const {
     f64 maximum = 1 / std::sqrt(1.0 + 0.12 * triangleCount);
     f64 radius = maximum * std::exp(randomF64(-2.5, 0));
     f64 angle = randomF64(0, 2 * std::numbers::pi);
+    f64 stretch = elongated ? std::exp2(randomF64(0.5, 2)) : 1;
     auto vertex = [&](i32 i) {
         f64 theta = angle + i * (2 * std::numbers::pi / 3) + randomF64(-0.5, 0.5);
         f64 length = radius * randomF64(0.65, 1.35);
-        auto px = std::lround(x + std::cos(theta) * std::max(2.0, width * length));
-        auto py = std::lround(y + std::sin(theta) * std::max(2.0, height * length));
+        f64 dx = std::cos(theta);
+        f64 dy = std::sin(theta);
+        if (elongated) {
+            f64 major = std::cos(theta - angle) * stretch;
+            f64 minor = std::sin(theta - angle) / stretch;
+            dx = major * std::cos(angle) - minor * std::sin(angle);
+            dy = major * std::sin(angle) + minor * std::cos(angle);
+        }
+        auto px = std::lround(x + dx * std::max(2.0, width * length));
+        auto py = std::lround(y + dy * std::max(2.0, height * length));
+        return Point<i32>(std::clamp<long>(px, 0, frame.right), std::clamp<long>(py, 0, frame.bottom));
+    };
+    return {vertex(0), vertex(1), vertex(2), {}};
+}
+
+Triangle GreedySearch::proposeFromResidual(i32 tile, i32 triangleCount) const {
+    i32 left = (tile % tilesWide) * tileSide;
+    i32 top = (tile / tilesWide) * tileSide;
+    i32 x = randomI32(left, std::min(left + tileSide - 1, frame.right));
+    i32 y = randomI32(top, std::min(top + tileSide - 1, frame.bottom));
+    auto residual = [&](i32 x, i32 y) { return target[y * width + x] - canvas[y * width + x]; };
+    auto direction = residual(x, y);
+    f64 scale = std::exp(randomF64(-2.4, -0.15)) / std::sqrt(1.0 + 0.09 * triangleCount);
+    i32 spacing = std::max(1, static_cast<i32>(std::min(width, height) * scale / 4));
+
+    // Estimate the shape of the nearby error that has the same sign and color direction.
+    f64 sum = 0, sumX = 0, sumY = 0, sumXX = 0, sumXY = 0, sumYY = 0;
+    for (i32 dy = -4; dy <= 4; ++dy) {
+        for (i32 dx = -4; dx <= 4; ++dx) {
+            i32 px = x + dx * spacing;
+            i32 py = y + dy * spacing;
+            if (px < 0 || px >= width || py < 0 || py >= height)
+                continue;
+            auto color = residual(px, py);
+            f64 dot = std::max(0.0f, color.x * direction.x + color.y * direction.y + color.z * direction.z);
+            f64 weight = dot * dot * (1 + image.getWeights()[py * width + px]) / (4 + dx * dx + dy * dy);
+            sum += weight;
+            sumX += weight * dx;
+            sumY += weight * dy;
+            sumXX += weight * dx * dx;
+            sumXY += weight * dx * dy;
+            sumYY += weight * dy * dy;
+        }
+    }
+    if (sum == 0)
+        return proposeTriangle(tile, triangleCount);
+
+    auto meanX = sumX / sum;
+    auto meanY = sumY / sum;
+    f64 xx = sumXX / sum - meanX * meanX;
+    f64 xy = sumXY / sum - meanX * meanY;
+    f64 yy = sumYY / sum - meanY * meanY;
+    f64 spread = std::hypot(xx - yy, 2 * xy);
+    f64 angle = 0.5 * std::atan2(2 * xy, xx - yy);
+    f64 major = std::max(2.0, 2.4 * spacing * std::sqrt(std::max(0.0, (xx + yy + spread) / 2)));
+    f64 minor = std::max(2.0, 2.4 * spacing * std::sqrt(std::max(0.0, (xx + yy - spread) / 2)));
+    f64 rotation = randomF64(0, 2 * std::numbers::pi);
+    auto vertex = [&](i32 i) {
+        f64 a = rotation + i * (2 * std::numbers::pi / 3);
+        f64 along = std::cos(a) * major;
+        f64 across = std::sin(a) * minor;
+        auto px = std::lround(x + meanX * spacing + along * std::cos(angle) - across * std::sin(angle));
+        auto py = std::lround(y + meanY * spacing + along * std::sin(angle) + across * std::cos(angle));
         return Point<i32>(std::clamp<long>(px, 0, frame.right), std::clamp<long>(py, 0, frame.bottom));
     };
     return {vertex(0), vertex(1), vertex(2), {}};
@@ -571,13 +698,17 @@ void GreedySearch::grow(Individual& current, FitnessEngine& engine) {
     prepare(current, engine);
     if (current.getFitness() == 0 || width < 2 || height < 2)
         return;
-    auto& candidates = proposals.getIndividuals();
     {
         ProfilerGuard guard("buffered:grow", "Propose extra layers");
         auto picker = pickResidualTiles();
         for (i32 i = 0; i < batchSize; ++i)
             proposeAddition(current, picker, i);
     }
+    acceptBestAddition(current, engine);
+}
+
+void GreedySearch::acceptBestAddition(Individual& current, FitnessEngine& engine) {
+    auto& candidates = proposals.getIndividuals();
     if (candidates.empty())
         return;
     engine.evaluate(candidates);
@@ -588,7 +719,170 @@ void GreedySearch::grow(Individual& current, FitnessEngine& engine) {
         accept(current, *best, changes[best - candidates.begin()]);
 }
 
-void GreedySearch::removeBestLayer(Individual& current, FitnessEngine& engine, bool exhaustive) {
+void GreedySearch::growFitted(Individual& current, FitnessEngine& engine) {
+    prepare(current, engine);
+    if (current.getFitness() == 0 || width < 2 || height < 2)
+        return;
+
+    {
+        ProfilerGuard guard("adaptive:grow", "Search new layer geometry");
+        LayerFit coarse(image, target, canvas, current, current.size(), frame);
+        struct Trial { Triangle shape; f64 error; };
+        std::vector<Trial> trials;
+        trials.reserve(3 * batchSize);
+        auto picker = pickResidualTiles();
+        auto corners = std::array{Point<i32>(0, 0), Point<i32>(frame.right, 0),
+                                  Point<i32>(frame.right, frame.bottom), Point<i32>(0, frame.bottom)};
+        for (i32 i = 0; i < batchSize * 3; ++i) {
+            Triangle shape;
+            if (batchSize >= 5 && current.size() < 4 && i < 4) {
+                shape = {corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4], {}};
+            } else {
+                i32 tile = picker(globalRNG);
+                shape = i % 3 == 0 ? proposeFromResidual(tile, current.size())
+                                   : proposeTriangle(tile, current.size(), i % 3 == 1);
+            }
+            auto fit = coarse.fit(shape);
+            if (fit.color.a)
+                trials.push_back({shape, fit.errorDelta});
+        }
+
+        constexpr i32 maxFinalists = 8;
+        i32 finalistCount = std::min<i32>(std::min(maxFinalists, batchSize), trials.size());
+        std::partial_sort(trials.begin(), trials.begin() + finalistCount, trials.end(),
+                          [](auto const& a, auto const& b) { return a.error < b.error; });
+        std::array<Triangle, maxFinalists> fitted{};
+        #pragma omp parallel for if(finalistCount >= 4) num_threads(std::min(4, omp_get_max_threads()))
+        for (i32 i = 0; i < finalistCount; ++i) {
+            auto shape = trials[i].shape;
+            auto bounds = TriangleCoverage(shape).bounds;
+            i32 jump = std::clamp(std::max(bounds.right - bounds.left, bounds.bottom - bounds.top) / 8, 1, 32);
+            auto region = layerNeighborhood(shape, frame, 2 * jump + 1);
+            LayerFit local(image, target, canvas, current, current.size(), region);
+            auto start = local.fit(shape);
+            shape.color = start.color;
+            auto result = i < 4 ? fitLayerGeometry(local, {shape, start.errorDelta}, region, jump)
+                                : FittedLayer{shape, start.errorDelta};
+            fitted[i] = result.triangle;
+        }
+        for (i32 i = 0; i < finalistCount; ++i) {
+            if (fitted[i].color.a) {
+                auto candidate = current;
+                candidate.push_back(fitted[i]);
+                addCandidate(std::move(candidate), TriangleCoverage(fitted[i]).bounds, true);
+            }
+        }
+    }
+    acceptBestAddition(current, engine);
+}
+
+void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
+    prepare(current, engine);
+    if (current.size() == 0 || current.getFitness() == 0)
+        return;
+
+    struct Trial { Triangle triangle; PixelBounds dirty; };
+    auto fitOne = [&](i32 index) -> std::optional<Trial> {
+        auto const& original = current[index];
+        auto oldBounds = TriangleCoverage(original).bounds.intersect(frame);
+        if (oldBounds.empty() || original.color.a == 0)
+            return {};
+        i32 jump = std::clamp(std::max(oldBounds.right - oldBounds.left, oldBounds.bottom - oldBounds.top) / 8,
+                              1, 32);
+        auto region = layerNeighborhood(original, frame, 3 * jump + 1);
+        LayerFit fit(image, target, canvas, current, index, region);
+        f64 initial = fit.errorDelta(original);
+        auto adjusted = fit.fit(original);
+        auto shape = original;
+        shape.color = adjusted.color;
+        auto start = adjusted.errorDelta < initial ? FittedLayer{shape, adjusted.errorDelta}
+                                                   : FittedLayer{original, initial};
+        auto result = fitLayerGeometry(fit, start, region, jump);
+        if (result.error + 1e-5 >= initial)
+            return {};
+        return Trial{result.triangle, oldBounds.unite(TriangleCoverage(result.triangle).bounds)};
+    };
+
+    constexpr i32 maxTrials = 4;
+    i32 count = std::min({maxTrials, std::max(1, batchSize - 1), current.size()});
+    std::array<i32, maxTrials> indices;
+    std::array<std::optional<Trial>, maxTrials> trials;
+    {
+        ProfilerGuard guard("adaptive:polish", "Refine layer geometry and RGBA");
+        for (i32 i = 0; i < count; ++i) {
+            i32 index;
+            do {
+                index = randomI32(0, current.size() - 1);
+            } while (std::find(indices.begin(), indices.begin() + i, index) != indices.begin() + i);
+            indices[i] = index;
+        }
+        #pragma omp parallel for if(count >= 3) num_threads(std::min(count, omp_get_max_threads()))
+        for (i32 i = 0; i < count; ++i)
+            trials[i] = fitOne(indices[i]);
+    }
+
+    auto combined = current;
+    auto dirty = emptyBounds;
+    i32 changedCount = 0;
+    for (i32 i = 0; i < count; ++i) {
+        if (!trials[i])
+            continue;
+        auto const& trial = *trials[i];
+        auto candidate = current;
+        candidate[indices[i]] = trial.triangle;
+        addCandidate(std::move(candidate), trial.dirty);
+        combined[indices[i]] = trial.triangle;
+        dirty = dirty.unite(trial.dirty);
+        ++changedCount;
+    }
+    if (changedCount > 1)
+        addCandidate(std::move(combined), dirty);
+    auto& candidates = proposals.getIndividuals();
+    if (candidates.empty())
+        return;
+    engine.evaluate(candidates);
+    auto best = std::min_element(candidates.begin(), candidates.end(), better);
+    if (better(*best, current))
+        accept(current, *best, changes[best - candidates.begin()]);
+}
+
+void GreedySearch::openRegion(Individual& current) {
+    if (current.size() < 8 || width < 2 || height < 2)
+        return;
+
+    auto picker = pickResidualTiles();
+    i32 tile = picker(globalRNG);
+    i32 x = (tile % tilesWide) * tileSide + tileSide / 2;
+    i32 y = (tile / tilesWide) * tileSide + tileSide / 2;
+    i32 radius = std::max(tileSide, std::min(width, height) / randomI32(5, 13));
+    PixelBounds region{x - radius, y - radius, x + radius, y + radius};
+    auto area = [](PixelBounds bounds) {
+        return f64(bounds.right - bounds.left + 1) * (bounds.bottom - bounds.top + 1);
+    };
+
+    std::vector<std::pair<f64, i32>> nearby;
+    for (i32 i = 0; i < current.size(); ++i) {
+        auto bounds = TriangleCoverage(current[i]).bounds.intersect(frame);
+        auto overlap = bounds.intersect(region);
+        if (overlap.empty())
+            continue;
+        f64 shared = area(overlap);
+        f64 proportion = shared / area(bounds);
+        if (proportion >= 0.35)
+            nearby.emplace_back(-proportion * std::sqrt(shared) * randomF64(0.5, 1.5), i);
+    }
+    i32 count = std::min<i32>(nearby.size(), randomI32(2, std::clamp(current.size() / 8, 2, 10)));
+    if (count == 0)
+        return;
+    std::partial_sort(nearby.begin(), nearby.begin() + count, nearby.end());
+    std::vector<i32> removed;
+    for (i32 i = 0; i < count; ++i)
+        removed.push_back(nearby[i].second);
+    auto [draft, dirty] = withoutLayers(current, removed);
+    accept(current, draft, {dirty, false});
+}
+
+void GreedySearch::removeBestLayer(Individual& current, FitnessEngine& engine, RemovalSearch mode) {
     prepare(current, engine);
     if (current.size() == 0)
         return;
@@ -597,7 +891,15 @@ void GreedySearch::removeBestLayer(Individual& current, FitnessEngine& engine, b
     Change bestChange{};
     std::vector<i32> layers(current.size());
     std::iota(layers.begin(), layers.end(), 0);
-    if (!exhaustive && current.size() > batchSize) {
+    i32 shortlist = std::min(16, batchSize);
+    if (mode == RemovalSearch::ranked && current.size() > shortlist) {
+        ProfilerGuard guard("adaptive:rank", "Rank layer removals");
+        auto deltas = layerRemovalDeltas(image, target, canvas, current);
+        std::partial_sort(layers.begin(), layers.begin() + shortlist, layers.end(), [&](i32 a, i32 b) {
+            return deltas[a] == deltas[b] ? a < b : deltas[a] < deltas[b];
+        });
+        layers.resize(shortlist);
+    } else if (mode == RemovalSearch::random && current.size() > batchSize) {
         std::shuffle(layers.begin(), layers.end(), globalRNG);
         layers.resize(batchSize);
     }

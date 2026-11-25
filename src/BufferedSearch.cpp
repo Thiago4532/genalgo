@@ -4,6 +4,7 @@
 #include "GlobalConfig.hpp"
 #include "JSONDeserializer.hpp"
 #include "JSONSerializer.hpp"
+#include "globalRNG.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -15,36 +16,39 @@ using Phase = BufferedState::Phase;
 
 constexpr u32 refinementRounds = 160;
 
-i32 workingLimit(i32 limit, Phase phase) {
+i32 workingLimit(i32 limit, Phase phase, bool adaptive) {
     if (phase == Phase::initialGrowth)
         return BufferedSearch::peakLimit(limit);
     if (phase == Phase::compression)
         return std::max(BufferedSearch::peakLimit(limit), i32(GlobalConfig::maxSupportedTriangles));
     if (phase == Phase::growth)
-        return limit + std::clamp(limit / 5, 2, 50);
+        return limit + (adaptive ? std::clamp(limit / 10, 2, 32) : std::clamp(limit / 5, 2, 50));
     return limit;
 }
 } // namespace
 
 BufferedSearch::BufferedSearch(Image const& image, BufferedState& state, u32 batchSize,
-                               i32 limit, bool allowPruning)
-    : state(state), limit(limit), search(image, state.draft, batchSize, limit, true, allowPruning) {}
+                               i32 limit, bool allowPruning, bool adaptive)
+    : state(state), limit(limit), adaptive(adaptive),
+      search(image, state.draft, batchSize, limit, true, allowPruning) {}
 
 i32 BufferedSearch::peakLimit(i32 limit) {
     return limit + std::clamp(limit, 2, 100);
 }
 
-BufferedState BufferedSearch::start(Individual& best, i32 limit) {
+BufferedState BufferedSearch::start(Individual& best, i32 limit, bool adaptive) {
     if (best.size() > limit) {
         BufferedState imported{best, Phase::compression, 0};
         best.resize(limit);
         return imported;
     }
+    if (adaptive && best.size() == limit)
+        return {best, Phase::refinement, refinementRounds};
     return {best, Phase::initialGrowth, static_cast<u32>(2 * (peakLimit(limit) - best.size()))};
 }
 
-void BufferedSearch::validate(BufferedState const& state, i32 limit) {
-    if (state.draft.size() > workingLimit(limit, state.phase))
+void BufferedSearch::validate(BufferedState const& state, i32 limit, bool adaptive) {
+    if (state.draft.size() > workingLimit(limit, state.phase, adaptive))
         throw std::runtime_error("Buffered draft exceeds its triangle limit");
     if (state.phase == Phase::compression) {
         if (state.draft.size() <= limit || state.remaining != 0)
@@ -78,9 +82,13 @@ void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round) {
     switch (state.phase) {
     case Phase::initialGrowth:
     case Phase::growth: {
-        i32 ceiling = workingLimit(limit, state.phase);
-        if (state.draft.size() < ceiling)
-            search.grow(state.draft, engine);
+        i32 ceiling = workingLimit(limit, state.phase, adaptive);
+        if (state.draft.size() < ceiling) {
+            if (adaptive)
+                search.growFitted(state.draft, engine);
+            else
+                search.grow(state.draft, engine);
+        }
         if (--state.remaining == 0 || state.draft.size() == ceiling) {
             if (state.draft.size() > limit) {
                 state.phase = Phase::compression;
@@ -92,22 +100,33 @@ void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round) {
         }
         break;
     }
-    case Phase::compression:
-        search.removeBestLayer(state.draft, engine, state.draft.size() <= peakLimit(limit));
+    case Phase::compression: {
+        using Removal = GreedySearch::RemovalSearch;
+        i32 peak = peakLimit(limit);
+        auto mode = adaptive ? Removal::ranked : (state.draft.size() <= peak ? Removal::all : Removal::random);
+        search.removeBestLayer(state.draft, engine, mode);
         if (state.draft.size() <= limit) {
             state.phase = Phase::refinement;
             state.remaining = refinementRounds;
-        } else if (state.draft.size() == (peakLimit(limit) + limit) / 2) {
+        } else if (state.draft.size() == (peak + limit) / 2) {
             // Rebalance the remaining layers before choosing which ones go next.
             search.refitAllColors(state.draft, engine);
         }
         break;
+    }
     case Phase::refinement:
         if (state.remaining == refinementRounds)
             search.refitAllColors(state.draft, engine);
+        else if (adaptive && state.remaining % 4 != 0 && state.draft.size() >= limit)
+            search.polishLayers(state.draft, engine);
         else
             search.step(state.draft, engine, round);
         --state.remaining;
+        if (adaptive && state.remaining == refinementRounds - 48 &&
+            state.draft.getWeightedFitness() > 1.006 * best.getWeightedFitness()) {
+            state.draft = best;
+            search.resetCanvas(state.draft);
+        }
         break;
     }
 
@@ -117,10 +136,15 @@ void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round) {
         best = state.draft;
 
     if (state.phase == Phase::refinement && state.remaining == 0) {
-        state.phase = Phase::growth;
-        state.remaining = 2 * (workingLimit(limit, state.phase) - best.size());
-        state.draft = best;
+        i32 restart = adaptive ? randomI32(0, 5) : 0;
+        // Occasionally try a completely new composition while keeping the incumbent.
+        bool restartFromBlank = restart == 5 && best.size() >= 24;
+        state.phase = restartFromBlank ? Phase::initialGrowth : Phase::growth;
+        state.draft = restartFromBlank ? Individual{} : best;
         search.resetCanvas(state.draft);
+        if (restart > 0 && !restartFromBlank)
+            search.openRegion(state.draft);
+        state.remaining = 2 * (workingLimit(limit, state.phase, adaptive) - state.draft.size());
     }
 }
 

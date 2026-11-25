@@ -18,11 +18,11 @@ struct BufferedState {
 
 class BufferedSearch {
 public:
-    BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning);
+    BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning, bool adaptive);
 
     static i32 peakLimit(i32 limit);
-    static BufferedState start(Individual& best, i32 limit);
-    static void validate(BufferedState const& state, i32 limit);
+    static BufferedState start(Individual& best, i32 limit, bool adaptive);
+    static void validate(BufferedState const& state, i32 limit, bool adaptive);
 
     void step(Individual& best, FitnessEngine& engine, i64 round);
     Population const& getCandidates() const { return search.getCandidates(); }
@@ -31,6 +31,7 @@ public:
 private:
     BufferedState& state;
     i32 limit;
+    bool adaptive;
     GreedySearch search;
 };
 
