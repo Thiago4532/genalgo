@@ -4,12 +4,13 @@
 #include "GlobalConfig.hpp"
 #include "globalRNG.hpp"
 #include <algorithm>
-#include <type_traits>
+#include <array>
+#include <limits>
 
 GA_NAMESPACE_BEGIN
 
 i64 Triangle::area() const {
-    return std::abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
+    return std::abs((i64(b.x) - a.x) * (i64(c.y) - a.y) - (i64(c.x) - a.x) * (i64(b.y) - a.y));
 }
 
 static void clamp_inplace(Point<i32>& p) {
@@ -28,8 +29,8 @@ i64 Triangle::squareDistance(Triangle const& other) const {
     Point<i32> center = (a + b + c) / 3;
     Point<i32> otherCenter = (other.a + other.b + other.c) / 3;
 
-    i64 dx = center.x - otherCenter.x;
-    i64 dy = center.y - otherCenter.y;
+    i64 dx = i64(center.x) - otherCenter.x;
+    i64 dy = i64(center.y) - otherCenter.y;
     return dx * dx + dy * dy;
 }
 
@@ -191,9 +192,27 @@ bool Triangle::mutate() {
 }
 
 void Triangle::merge(Triangle const& other) {
-    a = (a + other.a) / 2;
-    b = (b + other.b) / 2;
-    c = (c + other.c) / 2;
+    Point<i32> const vertices[] = {a, b, c};
+    Point<i32> const otherVertices[] = {other.a, other.b, other.c};
+    std::array order{0, 1, 2};
+    auto bestOrder = order;
+    i64 bestDistance = std::numeric_limits<i64>::max();
+    do {
+        i64 distance = 0;
+        for (i32 i = 0; i < 3; ++i) {
+            i64 dx = i64(vertices[i].x) - otherVertices[order[i]].x;
+            i64 dy = i64(vertices[i].y) - otherVertices[order[i]].y;
+            distance += dx * dx + dy * dy;
+        }
+        if (distance < bestDistance) {
+            bestOrder = order;
+            bestDistance = distance;
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
+
+    a = (a + otherVertices[bestOrder[0]]) / 2;
+    b = (b + otherVertices[bestOrder[1]]) / 2;
+    c = (c + otherVertices[bestOrder[2]]) / 2;
 
     color.r = (color.r + other.color.r) / 2;
     color.g = (color.g + other.color.g) / 2;

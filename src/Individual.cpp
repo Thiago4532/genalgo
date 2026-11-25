@@ -6,13 +6,16 @@
 #include "JSONSerializer/vector_serializer.hpp"
 #include "JSONDeserializer/vector_deserializer.hpp"
 #include <iomanip>
+#include <limits>
 #include <iostream>
 #include <ostream>
 
 GA_NAMESPACE_BEGIN
 
 static Triangle randomTriangle() {
-    while (true) {
+    Triangle best{};
+    f64 bestAngle = std::numeric_limits<f64>::infinity();
+    for (i32 attempt = 0; attempt < 32; ++attempt) {
         i32 width = globalCfg.targetImage.getWidth();
         i32 height = globalCfg.targetImage.getHeight();
 
@@ -33,15 +36,19 @@ static Triangle randomTriangle() {
         t.color.b = colorDist(globalRNG);
         t.color.a = alphaDist(globalRNG);
 
-        // if (t.area() < 10)
-        //     continue;
-
-        auto [smallest, largest] = t.getAnglePair();
-        if (smallest >= 10 * M_PI / 180) {
-            continue;
+        if (attempt == 0)
+            best = t;
+        if (t.area() > 0) {
+            auto angle = t.getAnglePair().first;
+            if (angle < 10 * M_PI / 180)
+                return t;
+            if (angle < bestAngle) {
+                bestAngle = angle;
+                best = t;
+            }
         }
-        return t;
     }
+    return best;
 }
 
 // static Triangle randomTriangle() {
@@ -118,14 +125,7 @@ static i32 select(i32 n, F&& f) {
 bool Individual::mutateAdd() {
     if (size() >= globalCfg.maxTriangles)
         return mutateReplace();
-    i32 width = globalCfg.targetImage.getWidth();
-    i32 height = globalCfg.targetImage.getHeight();
-
-    auto triangle = randomTriangle();
-    // i32 id = randomI32(0, size());
-    // triangles.insert(begin() + id, triangle);
-
-    triangles.push_back(triangle);
+    triangles.push_back(randomTriangle());
     return true;
 }
 
@@ -134,7 +134,7 @@ bool Individual::mutateRemove() {
         return mutateReplace();
 
     i32 id = select(size(), [&](i32 i) {
-        f64 prob = 1.0 / (std::sqrt(triangles[i].area()) * triangles[i].color.a);
+        f64 prob = 1.0 / std::max(1.0, std::sqrt(triangles[i].area()) * triangles[i].color.a);
         return std::make_pair(prob, i);
     });
     triangles.erase(begin() + id);
@@ -151,7 +151,7 @@ bool Individual::mutateReplace() {
         return false;
 
     i32 i = select(triangles.size(), [&](i32 i) {
-        f64 prob = 1.0 / (std::sqrt(triangles[i].area()) * triangles[i].color.a);
+        f64 prob = 1.0 / std::max(1.0, std::sqrt(triangles[i].area()) * triangles[i].color.a);
 
         return std::make_pair(prob, i);
     });
@@ -202,7 +202,7 @@ bool Individual::mutateMerge() {
         [&](i32 j) {
             if (j >= i) ++j;
 
-            f64 prob = 1.0 / std::sqrt(triangles[i].squareDistance(triangles[j]));
+            f64 prob = 1.0 / std::sqrt(std::max<i64>(1, triangles[i].squareDistance(triangles[j])));
             return std::make_pair(prob, j);
         }
     );
@@ -222,8 +222,8 @@ bool Individual::mutateMerge() {
 }
 
 bool Individual::mutateSplit() {
-    // if (triangles.size() >= globalCfg.maxTriangles)
-    //     return false;
+    if (triangles.empty())
+        return false;
 
     i32 i = randomI32(0, size() - 1);
     auto [triangle1, triangle2] = triangles[i].split();
@@ -282,9 +282,6 @@ bool Individual::mutate() {
 Individual Individual::crossover(Individual const& other) const {
     static std::uniform_real_distribution<f64> dist(0, 1);
 
-    i32 imWidth = globalCfg.targetImage.getWidth();
-    i32 imHeight = globalCfg.targetImage.getHeight();
-
     Individual child;
     if (std::addressof(*this) == std::addressof(other)) {
         child = *this;
@@ -295,11 +292,11 @@ Individual Individual::crossover(Individual const& other) const {
             std::swap(szMin, szMax);
 
         i32 sz = randomI32(szMin - 1, szMax + 1);
-        sz = std::clamp(sz, 1, szMin + szMax);
+        sz = std::clamp(sz, szMax > 0 ? 1 : 0, szMin + szMax);
         sz = std::min(sz, globalCfg.maxTriangles);
         child.reserve(sz);
 
-        i32 sz_l = std::min(size(), (sz + 1) / 2);
+        i32 sz_l = std::clamp((sz + 1) / 2, std::max(0, sz - other.size()), std::min(size(), sz));
         i32 sz_r = sz - sz_l;
 
         for (i32 i = 0; i < sz_l; i++) {

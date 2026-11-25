@@ -59,9 +59,9 @@ Population Population::breed() const {
         return a.getWeightedFitness() < b.getWeightedFitness();
     });
 
-    const i32 ELITE = globalCfg.eliteSize;
-    if (individuals.size() < ELITE)
-        throw std::runtime_error("Not enough individuals to breed");
+    if (individuals.empty())
+        return {};
+    const i32 ELITE = std::min<i32>(globalCfg.eliteSize, individuals.size());
 
     Population nextGen;
     nextGen.individuals.reserve(individuals.size());
@@ -69,14 +69,14 @@ Population Population::breed() const {
     for (i32 i = 0; i < ELITE; ++i)
         nextGen.individuals.push_back(individuals[idx[i]]);
 
-    std::uniform_int_distribution<i32> dist(0, globalCfg.breedPoolSize - 1);
+    std::uniform_int_distribution<i32> dist(0, std::min<i32>(globalCfg.breedPoolSize, individuals.size()) - 1);
 
     while (nextGen.individuals.size() < individuals.size()) {
         i32 parent1 = dist(globalRNG);
         i32 parent2 = dist(globalRNG);
 
         Individual child = individuals[idx[parent1]].crossover(individuals[idx[parent2]]);
-        nextGen.individuals.push_back(child);
+        nextGen.individuals.push_back(std::move(child));
     }
 
     return nextGen;

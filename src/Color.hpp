@@ -11,7 +11,7 @@ struct Color {
     u8 r, g, b, a;
 
     u32 toRGBA() const {
-        return (r << 24) | (g << 16) | (b << 8) | a;
+        return (u32(r) << 24) | (g << 16) | (b << 8) | a;
     }
 };
 

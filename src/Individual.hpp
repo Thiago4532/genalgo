@@ -4,16 +4,17 @@
 #include "base.hpp"
 #include "Triangle.hpp"
 #include <vector>
+#include <limits>
 
 GA_NAMESPACE_BEGIN
 
 class Individual {
 public:
     Individual() noexcept = default;
-    Individual(Individual const& other) noexcept = default;
+    Individual(Individual const& other) = default;
     Individual(Individual&& other) noexcept = default;
 
-    Individual& operator=(Individual const& other) noexcept = default;
+    Individual& operator=(Individual const& other) = default;
     Individual& operator=(Individual&& other) noexcept = default;
 
     bool mutateAdd();
@@ -56,8 +57,8 @@ public:
     i32 index_merge = -1;
 private:
     std::vector<Triangle> triangles;
-    f64 fitness = 1e18;
-    f64 weightedFitness = 1e18;
+    f64 fitness = std::numeric_limits<f64>::infinity();
+    f64 weightedFitness = std::numeric_limits<f64>::infinity();
 };
 
 GA_NAMESPACE_END

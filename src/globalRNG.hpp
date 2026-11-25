@@ -9,11 +9,10 @@ GA_NAMESPACE_BEGIN
 using globalRNG_t = std::mt19937;
 extern globalRNG_t globalRNG;
 
-// Optimized implementation to generate N random bits
+// Generate N random bits from the global generator.
 // N must be less than or equal to 32, otherwise the result is undefined.
 u32 randomBits(u32 n);
 
-// Optimized random boolean generator
 bool randomBool();
 
 // The following functions are not optimized, use std::uniform_*_distribution if you want
