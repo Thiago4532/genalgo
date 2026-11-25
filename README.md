@@ -57,10 +57,13 @@ genalgo -i <image> [options]
 - `-g, --gen-file <file>`: Load and save the same checkpoint.
 - `-s, --seed <seed>`: Seed for the random number generator (default = platform-specific random).
 - `-e, --engine <engine>`: Select `CUDA`, `MT` (OpenMP), or `ST` (single-threaded CPU).
+- `--search <mode>`: Select `genetic` or `greedy`. A fresh run defaults to `genetic`.
+- `--greedy-batch <n>`: Number of proposals per greedy round (default = 64).
+- `--greedy-triangles <n>`: Maximum triangles in a greedy drawing (default = 100).
 - `--period <n>`: Number of generations between renders/logging (default = 50).
 - `--generations <n>`: Run for at most `n` generations in this invocation. Zero runs until interrupted.
 - `--no-render`: Disable rendering.
-- `--no-breed`: Disable breeding.
+- `--no-breed`: Evaluate the current drawing or population without changing it.
 
 ### Renderer Keybindings
 
@@ -93,6 +96,31 @@ After building, you can run GenAlgo with the desired input image and options:
 Checkpoints save the random number generator state and resume with that state by default. An explicit
 `--seed` starts a new random sequence from the saved population. For older checkpoints that contain
 only a seed, resuming initializes the generator from that seed.
+
+## Greedy search
+
+```sh
+./build/genalgo -i examples/monalisa/monalisa.png -e CUDA --search greedy \
+  --generations 1000 --period 10 -g build/monalisa-greedy.json \
+  -o build/monalisa-greedy.svg
+```
+
+The greedy mode starts with a blank canvas. It samples candidate triangles around regions with
+large weighted errors and fits their color and opacity from the pixels they would cover.
+A batch contains additions and edits to existing triangles. The selected fitness engine scores
+the drawings, and the search keeps the best improvement it found. Once the triangle limit is
+reached, the search continues by editing existing triangles.
+
+Greedy checkpoints contain one drawing and save the search mode, batch size, and triangle limit.
+When resuming, the checkpoint supplies the mode and any omitted settings. Use a separate file
+for each search mode.
+
+On the 320×477 Mona Lisa with CUDA on an RTX 3060 Laptop GPU, the greedy search reached an
+unpenalized fitness of 1,200,000 or lower in **0.224 s**, compared with **1.517 s** for genetic
+search. These are medians across seeds 173, 42, and 2025, timed from process launch and sampled
+every 10 rounds. The greedy drawings used 39 to 49 triangles at that point. After 1,000 rounds,
+median fitness was 552,642.30 for greedy (100 triangles) and 940,427.49 for genetic
+(89 to 98 triangles). These measurements use each mode's default settings.
 
 ## Testing
 
