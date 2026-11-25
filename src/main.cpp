@@ -2,6 +2,7 @@
 #include <atomic>
 #include <csignal>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -150,8 +151,14 @@ int main() {
     // Renderer must always be done in other thread, since
     // the main thread may use the GPU for computation.
     std::unique_ptr<SFMLRenderer> renderer;
-    if (!globalCfg.renderDisabled)
+    if (!globalCfg.renderDisabled) {
+#ifdef __linux__
+        const char* display = std::getenv("DISPLAY");
+        if (!display || !*display)
+            throw std::runtime_error("No X11 display is available. Use --no-render.");
+#endif
         renderer = std::make_unique<SFMLRenderer>();
+    }
 
     Individual bestIndividual;
     std::optional<f64> oldBestFitness;

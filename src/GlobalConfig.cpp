@@ -2,7 +2,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstring>
-#include <limits>
+#include <filesystem>
 #include <random>
 
 GA_NAMESPACE_BEGIN
@@ -54,6 +54,15 @@ static bool to_u32(const char* str, u32* out) {
     auto end = str + std::strlen(str);
     auto result = std::from_chars(str, end, *out);
     return result.ec == std::errc{} && result.ptr == end;
+}
+
+static bool sameFile(const char* a, const char* b) {
+    if (!a || !b)
+        return false;
+    std::error_code error;
+    if (std::filesystem::equivalent(a, b, error))
+        return true;
+    return std::filesystem::weakly_canonical(a) == std::filesystem::weakly_canonical(b);
 }
 
 ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
@@ -149,6 +158,12 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     if (imageFilename == nullptr) {
         fprintf(stderr, "genalgo: An image file must be provided\n");
         return print_usage();
+    }
+
+    if (sameFile(imageFilename, outputFilename) || sameFile(imageFilename, outputSVG) ||
+        sameFile(outputSVG, inputFilename) || sameFile(outputSVG, outputFilename)) {
+        std::fprintf(stderr, "genalgo: Output files must be separate from the image and other file types\n");
+        return ConfigResult::error;
     }
 
     if (!targetImage.load(imageFilename)) {
