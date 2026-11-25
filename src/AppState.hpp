@@ -17,6 +17,7 @@ struct AppState {
     std::string search;
     u32 greedyBatch = 0;
     u32 maxTriangles = 0;
+    u32 pruneCost = 0;
     
     friend void serialize(JSONSerializerState& state, AppState const& self) {
         JSONObjectBuilder obj = state.serialize_object();
@@ -30,13 +31,15 @@ struct AppState {
         if (self.greedyBatch) {
             obj.add("search", self.search);
             obj.add("greedyBatch", self.greedyBatch);
+            if (self.pruneCost)
+                obj.add("pruneCost", self.pruneCost);
         }
     }
 
     friend void deserialize(JSONDeserializerState& state, AppState& self) {
         bool hasSeed = false, hasGeneration = false, hasPopulation = false;
         bool hasSize = false, hasRng = false;
-        bool hasSearch = false, hasBatch = false, hasTriangles = false;
+        bool hasSearch = false, hasBatch = false, hasTriangles = false, hasPruneCost = false;
         state.consume_object_with([&](auto const& consume, std::string const& key) {
             auto field = [&](auto& value, bool& seen) {
                 if (seen)
@@ -52,6 +55,7 @@ struct AppState {
             if (key == "rng") return field(self.rng, hasRng);
             if (key == "search") return field(self.search, hasSearch);
             if (key == "greedyBatch") return field(self.greedyBatch, hasBatch);
+            if (key == "pruneCost") return field(self.pruneCost, hasPruneCost);
             if (key == "maxTriangles" || key == "greedyTriangles")
                 return field(self.maxTriangles, hasTriangles);
             return false;
@@ -69,7 +73,9 @@ struct AppState {
             throw json_deserialize_exception("Checkpoint triangle limit is out of range");
         if (greedy && (!self.greedyBatch || !hasTriangles))
             throw json_deserialize_exception("Greedy checkpoint is missing search settings");
-        if (!greedy && hasBatch)
+        if (self.pruneCost > GlobalConfig::pruneCostScale)
+            throw json_deserialize_exception("Checkpoint pruning cost is out of range");
+        if (!greedy && (hasBatch || hasPruneCost))
             throw json_deserialize_exception("Greedy settings require a greedy checkpoint");
     }
 };

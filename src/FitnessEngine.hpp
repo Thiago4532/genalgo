@@ -3,6 +3,7 @@
 
 #include "base.hpp"
 #include "Individual.hpp"
+#include <optional>
 #include <vector>
 
 GA_NAMESPACE_BEGIN
@@ -27,6 +28,9 @@ protected:
     // some helper functions to avoid code duplication.
     static void computeWeightedFitness(std::vector<Individual>& individuals, penalty_tag::none_t) noexcept;
     static void computeWeightedFitness(std::vector<Individual>& individuals, penalty_tag::linear_t) noexcept;
+
+private:
+    std::optional<f64> pruningPenalty;
 };
 
 GA_NAMESPACE_END

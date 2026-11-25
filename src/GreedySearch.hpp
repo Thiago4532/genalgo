@@ -12,7 +12,7 @@ class Image;
 class GreedySearch {
 public:
     GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
-                 bool useGradient);
+                 bool useGradient, bool allowPruning);
 
     void step(Individual& current, FitnessEngine& engine, i64 round);
     Population const& getCandidates() const { return proposals; }
@@ -25,6 +25,7 @@ private:
     template <typename Sample>
     void fitColor(Triangle& triangle, Sample sample) const;
     void proposeColorRefits(Individual const& current, i32 count);
+    void proposePrunes(Individual const& current, i32 count);
     void proposeRebuilds(Individual const& current, std::discrete_distribution<i32>& picker,
                          i32 count, bool regional);
     void proposeGradientSteps(Individual const& current, i32 count);
@@ -44,6 +45,7 @@ private:
     i32 batchSize;
     i32 triangleLimit;
     bool useGradient;
+    bool allowPruning;
     std::vector<Vec3f> target;
     std::vector<Vec3f> canvas;
     std::vector<f64> tileErrors;

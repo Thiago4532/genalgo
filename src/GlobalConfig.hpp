@@ -46,11 +46,13 @@ struct GlobalConfig {
     bool breedDisabled;
     std::optional<SearchMode> searchMode;
     std::optional<u32> greedyBatch;
+    std::optional<u32> pruneCost;
     std::optional<u32> requestedMaxTriangles;
     static constexpr u32 defaultGreedyBatch = 64;
     static constexpr u32 defaultMaxTriangles = 500;
     static constexpr u32 maxGreedyBatch = 1024;
     static constexpr u32 maxSupportedTriangles = 1100;
+    static constexpr u32 pruneCostScale = 1'000'000;
 
     // Mutation parameters
     //   * Probabilities are mutually exclusive, they must sum to <= 1

@@ -66,6 +66,26 @@ I reran the Mona Lisa test with the original greedy mode, the new greedy mode, a
 
 Both variants reached 550,000 sooner on most seeds. With seed 173, the original was quicker.
 
+### Pruning
+
+Both greedy modes can remove triangles with `--prune-cost`. The search minimizes this score:
+
+```text
+visual fitness + (prune cost / 1,000,000) × blank-canvas fitness × triangle count
+```
+
+The cost is in parts per million. At 50, a triangle costs 0.005% of the error of a blank canvas. The search tries removing individual triangles and groups of overlapping triangles. It can also add a triangle back if that improves the score. A higher cost favors smaller drawings.
+
+```sh
+./build/genalgo -i examples/monalisa/monalisa.png --search greedy-gradient \
+  -gi build/monalisa-greedy.json -go build/monalisa-compact.json \
+  --prune-cost 50 -o build/monalisa-compact.svg
+```
+
+The checkpoint remembers the cost. Pass `--prune-cost 0` to disable it.
+
+On the Mona Lisa, I resumed three 500-triangle checkpoints for four seconds each. A cost of 50 ended at a median of 417 triangles, with about 6% more visual error than four more seconds of search with pruning disabled.
+
 ## Tests
 
 ```sh

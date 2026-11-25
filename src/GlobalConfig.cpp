@@ -37,6 +37,7 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
     std::fprintf(out, "  --search <mode>          Search mode: genetic (default), greedy, or greedy-gradient\n");
     std::fprintf(out, "  --greedy-batch <n>       Maximum proposals per greedy round (default = %u)\n", GlobalConfig::defaultGreedyBatch);
+    std::fprintf(out, "  --prune-cost <ppm>      Cost per triangle relative to blank-image error (greedy only, 0 = off)\n");
     std::fprintf(out, "  --max-triangles <n>      Triangle limit per drawing (default = %u)\n",
                  GlobalConfig::defaultMaxTriangles);
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
@@ -92,6 +93,7 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     fitnessEngine = "CUDA";
     searchMode.reset();
     greedyBatch.reset();
+    pruneCost.reset();
     requestedMaxTriangles.reset();
     breedDisabled = false;
     renderDisabled = false;
@@ -166,6 +168,13 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
                 return print_usage();
             }
             requestedMaxTriangles = value;
+        } else if (is_lopt(arg, "prune-cost")) {
+            u32 value;
+            if (++i >= argc || !to_u32(argv[i], &value) || value > pruneCostScale) {
+                std::fprintf(stderr, "genalgo: --prune-cost requires an integer from 0 to %u\n", pruneCostScale);
+                return print_usage();
+            }
+            pruneCost = value;
         } else if (is_lopt(arg, "greedy-batch")) {
             u32 value;
             if (++i >= argc || !to_u32(argv[i], &value) || value == 0) {

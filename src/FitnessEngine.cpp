@@ -19,8 +19,21 @@ void FitnessEngine::computeWeightedFitness(std::vector<Individual>& individuals,
 }
 
 void FitnessEngine::evaluate(std::vector<Individual>& individuals) {
+    auto cost = globalCfg.pruneCost.value_or(0);
+    if (cost && !pruningPenalty) {
+        std::vector<Individual> blank(1);
+        evaluate_impl(blank);
+        auto reference = blank.front().getFitness();
+        // One triangle costs a fixed fraction of the fitness of a blank canvas.
+        pruningPenalty = (reference > 0 ? reference : 1.0) * (f64(cost) / GlobalConfig::pruneCostScale);
+    }
     evaluate_impl(individuals);
-    computeWeightedFitness(individuals, penalty_tag::linear);
+    if (cost) {
+        for (auto& i : individuals)
+            i.setWeightedFitness(i.getFitness() + *pruningPenalty * i.size());
+    } else {
+        computeWeightedFitness(individuals, penalty_tag::linear);
+    }
 }
 
 GA_NAMESPACE_END

@@ -256,6 +256,39 @@ def default_triangle_limit_test(root):
         assert json.loads(saved.read_text())["maxTriangles"] == 500
 
 
+def greedy_pruning_test(root, engine):
+    width, height = 9, 7
+    target = (90, 160, 50)
+    image = image_file(root / "prune.ppm", width, height, [
+        target if x * (height - 1) + y * (width - 1) <= (width - 1) * (height - 1) else (0, 0, 0)
+        for y in range(height) for x in range(width)
+    ])
+    a, b, c = (0, 0), (width - 1, 0), (0, height - 1)
+    covered = triangle(a, b, c, (120, 90, 20, 255))
+    visible = triangle(a, b, c, (*target, 255))
+    start = checkpoint(root / "prune-start.json", [[covered, visible]], width, height)
+    state = json.loads(start.read_text())
+    state.update(generation=2, search="greedy", greedyBatch=8, maxTriangles=2)
+    start.write_text(json.dumps(state))
+    first = root / "prune-first.json"
+    once = root / "prune-once.json"
+    resumed = root / "prune-resumed.json"
+    opts = ["--prune-cost", 50, "-gi", start, "--seed", 42]
+
+    run(image, *opts, "--generations", 6, "-go", first, engine=engine)
+    run(image, "-gi", first, "--generations", 6, "-go", resumed, engine=engine)
+    output, _ = run(image, *opts, "--generations", 12, "--period", 1, "-go", once, engine=engine)
+    data = json.loads(once.read_text())
+    assert data == json.loads(resumed.read_text())
+    assert data["pruneCost"] == 50 and data["population"] == [[visible]]
+    assert "Best individual: 1 0.00" in output and "Objective: " in output
+
+    run(image, "-gi", once, "--prune-cost", 0, "--generations", 1, "-go", resumed, engine=engine)
+    assert "pruneCost" not in json.loads(resumed.read_text())
+    run(image, "-gi", once, "--prune-cost", 1_000_000, "--generations", 4, "-go", resumed, engine=engine)
+    assert json.loads(resumed.read_text())["population"] == [[]]
+
+
 EXE = str(Path(sys.argv[1]).resolve())
 ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
 with TemporaryDirectory(prefix="genalgo-test-") as temp:
@@ -269,3 +302,4 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     greedy_color_refit_test(root, ENGINES[0])
     greedy_vertex_gradient_test(root, ENGINES[0])
     genetic_triangle_limit_test(root, ENGINES[0])
+    greedy_pruning_test(root, ENGINES[0])

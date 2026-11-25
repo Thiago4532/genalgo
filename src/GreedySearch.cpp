@@ -5,10 +5,12 @@
 #include "PoorProfiler.hpp"
 #include "SoftTriangle.hpp"
 #include "globalRNG.hpp"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <numbers>
 #include <numeric>
+#include <span>
 
 GA_NAMESPACE_BEGIN
 
@@ -128,13 +130,31 @@ bool better(Individual const& lhs, Individual const& rhs) {
     return lhs.getWeightedFitness() < rhs.getWeightedFitness();
 }
 
+struct RemovedLayers {
+    Individual drawing;
+    PixelBounds dirty = emptyBounds;
+};
+
+RemovedLayers withoutLayers(Individual const& current, std::span<i32 const> removed) {
+    RemovedLayers result;
+    result.drawing.reserve(current.size() - removed.size());
+    for (i32 i = 0; i < current.size(); ++i) {
+        auto const& triangle = current[i];
+        if (std::find(removed.begin(), removed.end(), i) == removed.end())
+            result.drawing.push_back(triangle);
+        else
+            result.dirty = result.dirty.unite(TriangleCoverage(triangle).bounds);
+    }
+    return result;
+}
+
 } // namespace
 
 GreedySearch::GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
-                           bool useGradient)
+                           bool useGradient, bool allowPruning)
     : image(image), width(image.getWidth()), height(image.getHeight()), tilesWide((width + tileSide - 1) / tileSide),
       frame{0, 0, width - 1, height - 1}, batchSize(batchSize), triangleLimit(triangleLimit),
-      useGradient(useGradient),
+      useGradient(useGradient), allowPruning(allowPruning),
       target(width * height), canvas(target.size()), tileErrors(tilesWide * ((height + tileSide - 1) / tileSide)),
       residualDirty(frame) {
     proposals.getIndividuals().reserve(batchSize);
@@ -283,6 +303,38 @@ void GreedySearch::proposeColorRefits(Individual const& current, i32 count) {
     }
 }
 
+void GreedySearch::proposePrunes(Individual const& current, i32 count) {
+    std::vector<i32> order(current.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::shuffle(order.begin(), order.end(), globalRNG);
+
+    // Include one spatial group as well as individual layers. The exact
+    // renderer scores every removal, including layers hidden by later ones.
+    if (count >= 3 && current.size() > 1) {
+        std::array<i32, 3> group{order.front()};
+        i32 size = 1;
+        auto area = TriangleCoverage(current[group.front()]).bounds.intersect(frame);
+        for (auto i : std::span(order).subspan(1)) {
+            if (!area.intersect(TriangleCoverage(current[i]).bounds).empty()) {
+                group[size++] = i;
+                if (size == static_cast<i32>(group.size()))
+                    break;
+            }
+        }
+        if (size > 1) {
+            auto [candidate, dirty] = withoutLayers(current, std::span(group).first(size));
+            addCandidate(std::move(candidate), dirty);
+            --count;
+        }
+    }
+
+    auto singles = std::span(order).first(std::min(count, current.size()));
+    for (auto& index : singles) {
+        auto [candidate, dirty] = withoutLayers(current, std::span(&index, 1));
+        addCandidate(std::move(candidate), dirty);
+    }
+}
+
 void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_distribution<i32>& picker,
                                    i32 count, bool regional) {
     i32 tile = picker(globalRNG);
@@ -301,9 +353,8 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
     }
 
     i32 removeCount = regional ? randomI32(1, std::min<i32>(3, nearby.size())) : 1;
-    std::array<i32, 3> removed{-1, -1, -1};
+    std::array<i32, 3> removed;
     auto area = [&](i32 index) { return f64(current[index].area()) * current[index].color.a; };
-    PixelBounds dirty = emptyBounds;
     for (i32 i = 0; i < removeCount; ++i) {
         i32 chosen = randomI32(i, nearby.size() - 1);
         i32 sampleCount = regional ? 2 : 8;
@@ -314,19 +365,13 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
         }
         std::swap(nearby[i], nearby[chosen]);
         removed[i] = nearby[i];
-        dirty = dirty.unite(TriangleCoverage(current[removed[i]]).bounds);
     }
+    auto [kept, dirty] = withoutLayers(current, std::span(removed).first(removeCount));
     dirty = dirty.intersect(frame);
 
     // Rendering the removed layers' rectangle once is enough for this whole batch.
     PixelPatch<Vec3f> background(dirty, Vec3f(0, 0, 0));
-    Individual kept;
-    kept.reserve(current.size());
-    for (i32 i = 0; i < current.size(); ++i) {
-        if (std::find(removed.begin(), removed.end(), i) != removed.end())
-            continue;
-        auto const& triangle = current[i];
-        kept.push_back(triangle);
+    for (auto const& triangle : kept) {
         if (triangle.color.a)
             background.visit(TriangleCoverage(triangle), [&](Vec3f& pixel) { pixel = blend(pixel, triangle.color); });
     }
@@ -486,7 +531,9 @@ void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
         current = candidates.front();
         candidates.clear();
     }
-    if (current.getWeightedFitness() == 0 || width < 2 || height < 2)
+    bool canPrune = allowPruning && current.size() > 0;
+    bool canDraw = width >= 2 && height >= 2;
+    if (current.getWeightedFitness() == 0 || (!canDraw && !canPrune))
         return;
 
     bool atLimit = current.size() >= triangleLimit;
@@ -494,27 +541,32 @@ void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
     i32 roundBatch = atLimit ? batchSize - batchSize / 2 : batchSize;
     {
         ProfilerGuard guard("greedy:proposals", "Propose and fit triangles");
-        auto picker = atLimit ? std::discrete_distribution<i32>{} : pickResidualTiles();
-        if (atLimit) {
-            if (round % 3 == 0) {
+        if (canPrune && (roundBatch > 1 || round % 2 == 0 || !canDraw)) {
+            ProfilerGuard stage("greedy:prune", "Remove layers");
+            proposePrunes(current, (roundBatch + 3) / 4);
+        }
+        auto slotsLeft = [&] { return roundBatch - static_cast<i32>(candidates.size()); };
+        auto picker = !canDraw || atLimit ? std::discrete_distribution<i32>{} : pickResidualTiles();
+        if (canDraw && (atLimit || canPrune)) {
+            if (round % 3 == 0 && slotsLeft() > 0) {
                 ProfilerGuard stage("greedy:rebuild", "Replace triangles");
                 auto focus = pickResidualTiles();
-                proposeRebuilds(current, focus, (roundBatch + 3) / 4, round % 6 == 0);
+                proposeRebuilds(current, focus, std::min(slotsLeft(), (roundBatch + 3) / 4), round % 6 == 0);
             }
             if (round % 2 == 0) {
                 ProfilerGuard stage("greedy:refit", "Fit visible RGB");
-                proposeColorRefits(current, std::min<i32>(roundBatch - candidates.size(), std::max(1, roundBatch / 16)));
+                proposeColorRefits(current, std::min(slotsLeft(), std::max(1, roundBatch / 16)));
             }
             if (useGradient && round % 2 == 1) {
                 ProfilerGuard gradient("greedy:gradient", "Vertex gradient");
-                proposeGradientSteps(current, std::min<i32>(roundBatch - candidates.size(), 4));
+                proposeGradientSteps(current, std::min(slotsLeft(), 4));
             }
         }
         auto const corners = std::array{
             Point<i32>(0, 0), Point<i32>(frame.right, 0),
             Point<i32>(frame.right, frame.bottom), Point<i32>(0, frame.bottom)
         };
-        for (i32 i = candidates.size(); i < roundBatch; ++i) {
+        for (i32 i = candidates.size(); canDraw && i < roundBatch; ++i) {
             auto candidate = current;
             bool add = current.size() == 0 || (current.size() < triangleLimit && i % 4 != 3);
             if (add) {

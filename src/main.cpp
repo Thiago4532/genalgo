@@ -80,6 +80,8 @@ static bool readState(Population& pop, i64& nGen) {
             throw std::runtime_error("Greedy checkpoint must contain exactly one drawing");
         if (!globalCfg.greedyBatch)
             globalCfg.greedyBatch = state.greedyBatch;
+        if (!globalCfg.pruneCost && state.pruneCost)
+            globalCfg.pruneCost = state.pruneCost;
     }
     globalCfg.populationSize = individuals.size();
     // Older checkpoints intentionally contain triangles that extend beyond the image.
@@ -131,7 +133,8 @@ static void saveState(Population& pop, i64 nGen) {
         .rng = rng.str(),
         .search = searchModeName(globalCfg.searchMode.value_or(SearchMode::genetic)),
         .greedyBatch = globalCfg.greedyBatch.value_or(0),
-        .maxTriangles = static_cast<u32>(globalCfg.maxTriangles)
+        .maxTriangles = static_cast<u32>(globalCfg.maxTriangles),
+        .pruneCost = globalCfg.pruneCost.value_or(0)
     });
     output.close();
     if (!output)
@@ -148,7 +151,10 @@ int main() {
     bool greedyMode = isGreedy(searchMode);
     if (!greedyMode && globalCfg.greedyBatch)
         throw std::runtime_error("--greedy-batch requires --search greedy or greedy-gradient");
+    if (!greedyMode && globalCfg.pruneCost)
+        throw std::runtime_error("--prune-cost requires --search greedy or greedy-gradient");
 
+    u32 pruneCost = globalCfg.pruneCost.value_or(0);
     std::optional<GreedySearch> greedy;
     if (greedyMode) {
         globalCfg.greedyBatch = globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch);
@@ -159,7 +165,7 @@ int main() {
             drawings.emplace_back();
         if (!globalCfg.breedDisabled)
             greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, globalCfg.maxTriangles,
-                           searchMode == SearchMode::greedyGradient);
+                           searchMode == SearchMode::greedyGradient, pruneCost > 0);
     } else if (!resumed) {
         pop.populate();
     }
@@ -211,6 +217,8 @@ int main() {
     if (greedyMode && logPeriod)
         std::cout << searchModeName(searchMode) << " search with up to " << *globalCfg.greedyBatch << " proposals per round and a "
                   << globalCfg.maxTriangles << "-triangle limit\n";
+    if (pruneCost && logPeriod)
+        std::cout << "Pruning cost: " << pruneCost << " ppm per triangle\n";
     std::cout << std::fixed << std::setprecision(2);
     for (i64 cGen = 1; !shouldStop() && nGen < std::numeric_limits<i64>::max() &&
          (!globalCfg.generationLimit || cGen <= globalCfg.generationLimit); ++cGen, ++nGen) {
@@ -263,6 +271,8 @@ int main() {
             // Doing this helps to compare individuals with different weights.
             std::cout << "Best individual: " << bestIndividual.size() << " " <<
                 bestIndividual.getFitness() << " (improvement = " << 100.0 * decrease << "%)\n";
+            if (pruneCost)
+                std::cout << "Objective: " << bestIndividual.getWeightedFitness() << '\n';
 
             ProfilerStopwatch& sLoop = profiler.getStopwatch("loop");
             auto printTime = [&](std::string_view name, i32 level, double time, bool printPercent = true) {
