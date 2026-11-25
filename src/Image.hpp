@@ -2,6 +2,7 @@
 #define GENALGO_IMAGE_HPP
 
 #include "base.hpp"
+#include <memory>
 #include <string>
 
 GA_NAMESPACE_BEGIN
@@ -9,7 +10,7 @@ GA_NAMESPACE_BEGIN
 // Image RGBA
 class Image {
 public:
-    Image() noexcept;
+    Image() noexcept = default;
     
     // TODO: Implement a copy/move constructor
     Image(const Image& other) = delete;
@@ -25,16 +26,16 @@ public:
     i32 getWidth() const noexcept { return width; }
     i32 getHeight() const noexcept { return height; }
 
-    u8* getData() noexcept { return data; }
-    f64* getWeights() noexcept { return weights; }
-
-    ~Image();
+    u8* getData() noexcept { return data.get(); }
+    u8 const* getData() const noexcept { return data.get(); }
+    f64* getWeights() noexcept { return weights.get(); }
+    f64 const* getWeights() const noexcept { return weights.get(); }
 private:
-    u8* data;
-    f64* weights;
+    std::unique_ptr<u8[]> data;
+    std::unique_ptr<f64[]> weights;
 
-    i32 width;
-    i32 height;
+    i32 width = 0;
+    i32 height = 0;
 };
 
 GA_NAMESPACE_END

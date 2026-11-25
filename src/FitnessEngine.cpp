@@ -10,7 +10,7 @@ void FitnessEngine::computeWeightedFitness(std::vector<Individual>& individuals,
 }
 
 void FitnessEngine::computeWeightedFitness(std::vector<Individual>& individuals, penalty_tag::linear_t) noexcept {
-    i32 size = globalCfg.targetImage.getWidth() * globalCfg.targetImage.getHeight();
+
     for (Individual& i : individuals) {
         auto fitness = i.getFitness();
         fitness *= (1.0 + i.size() * globalCfg.penalty);

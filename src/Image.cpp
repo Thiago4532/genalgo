@@ -1,18 +1,24 @@
 #include "Image.hpp"
 
 #include <SFML/Graphics.hpp>
-#include <cmath>
 #include <cstring>
-#include <iostream>
-#include <memory>
+#include <limits>
+#include <stdexcept>
 
 GA_NAMESPACE_BEGIN
 
-Image::Image() noexcept: data(nullptr), width(0), height(0) {}
+static bool validSize(u32 width, u32 height) {
+    return width && height && static_cast<u64>(width) * height <=
+        std::numeric_limits<i32>::max() / 4;
+}
 
-Image::Image(unsigned int width, unsigned int height): width(width), height(height) {
-    data = new unsigned char[width * height * 4];
-    weights = new f64[width * height];
+Image::Image(u32 width, u32 height) {
+    if (!validSize(width, height))
+        throw std::invalid_argument("Unsupported image dimensions");
+    this->width = width;
+    this->height = height;
+    data = std::make_unique<u8[]>(width * height * 4);
+    weights = std::make_unique<f64[]>(width * height);
 }
 
 // Neighbor-difference-squared
@@ -53,94 +59,30 @@ void Image::computeWeights() {
         }
     }
 
-    // Normalize the weights
-    for (i32 y = 0; y < height; ++y) {
-        for (i32 x = 0; x < width; ++x) {
-            i32 idx = (y * width + x);
-            if (maxSum > 0.0) {
-                auto value = sums[idx] / maxSum;
-                weights[idx] = 1 - value;
-                // weights[idx] = 0;
-            } 
-        }
-    }
+    // Uniform images use the unweighted error.
+    for (i32 i = 0; i < width * height; ++i)
+        weights[i] = maxSum > 0 ? 1.0 - sums[i] / maxSum : 0.0;
 }
-
-// Kernel-based edge detection
-// void Image::computeWeights() {
-//     const i32 KERNEL_SIZE = 3;
-
-//     // Sobel kernels for edge detection
-//     const i32 Gx[KERNEL_SIZE][KERNEL_SIZE] = {
-//         {-1, 0, 1},
-//         {-2, 0, 2},
-//         {-1, 0, 1}
-//     };
-
-//     const i32 Gy[KERNEL_SIZE][KERNEL_SIZE] = {
-//         {-1, -2, -1},
-//         { 0,  0,  0},
-//         { 1,  2,  1}
-//     };
-
-//     auto gradients = std::make_unique<f64[]>(width * height);
-
-//     for (i32 y = 0; y < height; ++y) {
-//         for (i32 x = 0; x < width; ++x) {
-//             f64 sumX = 0.0;
-//             f64 sumY = 0.0;
-
-//             for (i32 ky = -1; ky <= 1; ++ky) {
-//                 for (i32 kx = -1; kx <= 1; ++kx) {
-//                     auto [xN, yN] = std::make_pair(x + kx, y + ky);
-//                     if (xN < 0 || xN >= width || yN < 0 || yN >= height) continue;
-
-//                     i32 idxN = (yN * width + xN) * 4;
-//                     i32 gray = (data[idxN] + data[idxN + 1] + data[idxN + 2]) / 3;
-
-//                     sumX += gray * Gx[ky + 1][kx + 1];
-//                     sumY += gray * Gy[ky + 1][kx + 1];
-//                 }
-//             }
-
-//             gradients[y * width + x] = std::sqrt(sumX * sumX + sumY * sumY);
-//         }
-//     }
-
-//     f64 maxGradient = 0.0;
-//     for (i32 i = 0; i < width * height; ++i) {
-//         if (gradients[i] > maxGradient) {
-//             maxGradient = gradients[i];
-//         }
-//     }
-
-//     for (i32 i = 0; i < width * height; ++i) {
-//         weights[i] = gradients[i] / maxGradient;
-//     }
-// }
 
 bool Image::load(std::string const& filename) {
-    sf::Image sfImage;
-    if (!sfImage.loadFromFile(filename))
+    sf::Image image;
+    if (!image.loadFromFile(filename))
         return false;
 
-    if (data)
-        delete[] data;
+    auto size = image.getSize();
+    if (!validSize(size.x, size.y))
+        return false;
 
-    width = sfImage.getSize().x;
-    height = sfImage.getSize().y;
-    data = new unsigned char[width * height * 4];
-    weights = new f64[width * height];
+    auto pixels = std::make_unique<u8[]>(size.x * size.y * 4);
+    auto newWeights = std::make_unique<f64[]>(size.x * size.y);
+    std::memcpy(pixels.get(), image.getPixelsPtr(), size.x * size.y * 4);
 
-    std::memcpy(data, sfImage.getPixelsPtr(), width * height * 4);
-
+    width = size.x;
+    height = size.y;
+    data = std::move(pixels);
+    weights = std::move(newWeights);
     computeWeights();
     return true;
-}
-
-Image::~Image() {
-    delete[] data;
-    delete[] weights;
 }
 
 GA_NAMESPACE_END

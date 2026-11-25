@@ -112,7 +112,7 @@ CudaFitnessEngine::Engine::Engine() {
     auto hostWeights = std::make_unique<f64[]>(imSize);
 
     Color* target = reinterpret_cast<Color*>(globalCfg.targetImage.getData());
-    f64* weights = globalCfg.targetImage.getWeights();
+    f64 const* weights = globalCfg.targetImage.getWeights();
     i32 j = 0;
 
     for (i32 tileY = 0; tileY < (imHeight + 15)/16; ++tileY) {
@@ -167,12 +167,11 @@ bool pointInTriangle(Vec2f p, Vec2f a, Vec2f b, Vec2f c) {
         return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
     };
 
-    bool b1, b2, b3;
-    b1 = sign(p, a, b) < 0;
-    b2 = sign(p, b, c) < 0;
-    b3 = sign(p, c, a) < 0;
-
-    return ((b1 == b2) && (b2 == b3));
+    f32 e1 = sign(p, a, b);
+    f32 e2 = sign(p, b, c);
+    f32 e3 = sign(p, c, a);
+    return (e1 >= 0 && e2 >= 0 && e3 >= 0) ||
+           (e1 <= 0 && e2 <= 0 && e3 <= 0);
 }
 
 inline static __device__
@@ -351,7 +350,10 @@ void drawTriangles(GPUImageInfo image, GPUDrawData data) {
             sharedTriangles[j].color = fromColor(triangle.color);
             sharedTriangles[j].alpha = triangle.color.a / 255.0f;
 
-            bool bounds = isTriangleInBounds(triangle, tX, tY);
+            auto ab = triangle.b - triangle.a;
+            auto ac = triangle.c - triangle.a;
+            bool bounds = (ab.x * ac.y - ab.y * ac.x) != 0 &&
+                          isTriangleInBounds(triangle, tX, tY);
             sharedTriangles[j].use = bounds;
         }
         numProcessedTriangles += numItTriangles;
@@ -410,26 +412,10 @@ void drawTriangles(GPUImageInfo image, GPUDrawData data) {
     i32 imSize = image.size;
     Vec3f* canvas = image.canvas + i * imSize;
 
-    // i32 idx = threadIdx.x;
-
-    // i32 dy = idx / 16;
-    // i32 dx = idx % 15;
-
-    // i32 rowH = min(16, height - tileY*16);
-    // i32 colW = min(16, width - tileX*16);
-
-    // i32 pixelsBeforeRows = min(tileY*16, height) * width;
-
-    // i32 pixelsBeforeTiles = rowH * min(tileX*16, width);
-
-    // i32 offset = dy * colW + dx;
-
-    // i32 xy = pixelsBeforeRows + pixelsBeforeTiles + offset;
-    i32 m = 16;
-    if (tileY == image.height / 16)
-        m = image.height % 16;
-
-    i32 xy = 16 * (tileY * width + m * tileX) + threadIdx.x;
+    i32 rowHeight = min(16, height - tileY * 16);
+    i32 columnWidth = min(16, width - tileX * 16);
+    i32 xy = tileY * 16 * width + tileX * 16 * rowHeight
+           + (threadIdx.x / 16) * columnWidth + threadIdx.x % 16;
 
     canvas[xy] = pixel;
 }

@@ -7,6 +7,8 @@
 
 GA_NAMESPACE_BEGIN
 
+void evaluateOnCPU(std::vector<Individual>& individuals, bool parallel);
+
 class STFitnessEngine final : public FitnessEngine {
 public:
     STFitnessEngine() = default;

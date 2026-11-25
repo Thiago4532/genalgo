@@ -1,105 +1,81 @@
 #include "STFitnessEngine.hpp"
 
-#include "Color.hpp"
-#include "Vec.hpp"
 #include "GlobalConfig.hpp"
-#include "defer.hpp"
 #include <algorithm>
 #include <cmath>
 
 GA_NAMESPACE_BEGIN
 
-static bool pointInTriangle(Point<i32> const& p, Point<i32> const& a, Point<i32> const& b, Point<i32> const& c) {
-    auto sign = [](Point<i32> const& p1, Point<i32> const& p2, Point<i32> const& p3) {
-        return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y);
-    };
-
-    bool b1, b2, b3;
-
-    b1 = sign(p, a, b) < 0;
-    b2 = sign(p, b, c) < 0;
-    b3 = sign(p, c, a) < 0;
-
-    return ((b1 == b2) && (b2 == b3));
+static i64 edge(Point<i32> a, Point<i32> b, Point<i32> p) {
+    return (i64(b.x) - a.x) * (i64(p.y) - a.y) -
+           (i64(b.y) - a.y) * (i64(p.x) - a.x);
 }
 
-static Vec3d blend(Vec3d dst, Vec3d src, u8 srcAlpha) {
-    // Equivalent: glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+static void rasterize(Vec3d* canvas, Triangle const& triangle, i32 width, i32 height) {
+    auto [a, b, c, color] = triangle;
+    auto area = edge(a, b, c);
+    if (area == 0)
+        return;
+    if (area < 0)
+        std::swap(b, c);
 
-    f64 alpha = srcAlpha / 255.0;
-    return alpha * src + (1.0 - alpha) * dst;
-}
+    auto minX = std::max(0, std::min({a.x, b.x, c.x}));
+    auto minY = std::max(0, std::min({a.y, b.y, c.y}));
+    auto maxX = std::min(width - 1, std::max({a.x, b.x, c.x}));
+    auto maxY = std::min(height - 1, std::max({a.y, b.y, c.y}));
+    f64 alpha = color.a / 255.0;
 
-static Vec3d fromColor(Color c) {
-    return Vec3d{1.0 * c.r, 1.0 * c.g, 1.0 * c.b};
-}
-
-static void rasterize(Vec3d dst[], Triangle const& t, i32 width, i32 height) {
-    Vec3d color = fromColor(t.color);
-    u8 alpha = t.color.a;
-
-    // Determine the bounding box of the triangle
-    i32 minX = std::max(0, static_cast<i32>(std::min({t.a.x, t.b.x, t.c.x})));
-    i32 minY = std::max(0, static_cast<i32>(std::min({t.a.y, t.b.y, t.c.y})));
-    i32 maxX = std::min(width - 1, static_cast<i32>(std::max({t.a.x, t.b.x, t.c.x})));
-    i32 maxY = std::min(height - 1, static_cast<i32>(std::max({t.a.y, t.b.y, t.c.y})));
-
-    minX = std::max(0, minX);
-    minY = std::max(0, minY);
-    maxX = std::min(width - 1, maxX);
-    maxY = std::min(height - 1, maxY);
-
-    // Iterate over pixels in the bounding box
     for (i32 y = minY; y <= maxY; ++y) {
         for (i32 x = minX; x <= maxX; ++x) {
-            // Check if the pixel is inside the triangle
-            if (pointInTriangle({x, y}, t.a, t.b, t.c)) {
-                i32 index = y * width + x;
-                // Blend the triangle color with the destination buffer
-                dst[index] = blend(dst[index], color, alpha);
-            }
+            Point p(x, y);
+            if (edge(a, b, p) < 0 || edge(b, c, p) < 0 || edge(c, a, p) < 0)
+                continue;
+            auto& pixel = canvas[y * width + x];
+            pixel.x = pixel.x * (1.0 - alpha) + color.r * alpha;
+            pixel.y = pixel.y * (1.0 - alpha) + color.g * alpha;
+            pixel.z = pixel.z * (1.0 - alpha) + color.b * alpha;
         }
     }
 }
 
-static void eval(Individual& individual, Vec3d dst[], Vec3d src[], i32 width, i32 height) {
+void evaluateOnCPU(std::vector<Individual>& individuals, bool parallel) {
+    auto const& image = globalCfg.targetImage;
+    i32 width = image.getWidth();
+    i32 height = image.getHeight();
     i32 size = width * height;
-
-    for (i32 i = 0; i < size; ++i)
-        dst[i] = Vec3d{0, 0, 0};
-
-    for (const Triangle& t : individual) {
-        rasterize(dst, t, width, height);
-    }
-
-    f64 fitness = 0.0;
+    std::vector<Vec3d> target(size);
 
     for (i32 i = 0; i < size; ++i) {
-        Vec3d diff = dst[i] - src[i];
-        Vec3d& pixel = dst[i];
-
-        fitness += norm(diff);
+        auto p = image.getData() + 4 * i;
+        f64 alpha = p[3] / 255.0;
+        target[i] = Vec3d(p[0] * alpha, p[1] * alpha, p[2] * alpha);
     }
 
-    individual.setFitness(fitness);
+    #pragma omp parallel if(parallel)
+    {
+        std::vector<Vec3d> canvas(size);
+
+        #pragma omp for
+        for (std::size_t i = 0; i < individuals.size(); ++i) {
+            auto& individual = individuals[i];
+            std::fill(canvas.begin(), canvas.end(), Vec3d(0, 0, 0));
+            for (auto const& triangle : individual)
+                rasterize(canvas.data(), triangle, width, height);
+
+            f64 error = 0;
+            for (i32 p = 0; p < size; ++p) {
+                f64 r = canvas[p].x - target[p].x;
+                f64 g = canvas[p].y - target[p].y;
+                f64 b = canvas[p].z - target[p].z;
+                error += (r * r + g * g + b * b) * (1.0 + image.getWeights()[p]);
+            }
+            individual.setFitness(std::pow(error, 0.7));
+        }
+    }
 }
 
 void STFitnessEngine::evaluate_impl(std::vector<Individual>& individuals) {
-    i32 width = globalCfg.targetImage.getWidth();
-    i32 height = globalCfg.targetImage.getHeight();
-    Vec3d* src = new Vec3d[width * height];
-    defer { delete[] src; };
-    Vec3d* dst = new Vec3d[width * height];
-    defer { delete[] dst; };
-
-    Color* target = reinterpret_cast<Color*>(globalCfg.targetImage.getData());
-    for (i32 i = 0; i < width * height; ++i) {
-        src[i] = blend({0, 0, 0}, fromColor(target[i]), target[i].a);
-    }
-
-    for (Individual& i : individuals) {
-        eval(i, dst, src, width, height);
-    }
+    evaluateOnCPU(individuals, false);
 }
 
 GA_NAMESPACE_END
