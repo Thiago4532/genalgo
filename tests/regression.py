@@ -289,6 +289,60 @@ def greedy_pruning_test(root, engine):
     assert json.loads(resumed.read_text())["population"] == [[]]
 
 
+def buffered_search_test(root, engine):
+    width, height = 31, 23
+    image = image_file(root / "buffered.ppm", width, height, [
+        (24 + 7 * x, 28 + 8 * y, 20 + 3 * x + 4 * y) for y in range(height) for x in range(width)
+    ])
+    first = root / "buffered-first.json"
+    svg = root / "buffered-first.svg"
+    resumed = root / "buffered-resumed.json"
+    continuous = root / "buffered-continuous.json"
+    limit = 12
+    options = ["--search", "greedy-buffered", "--max-triangles", limit, "--greedy-batch", 12,
+               "--seed", 42, "--period", 1]
+    run(image, *options, "--generations", 16, "-go", first, "-o", svg, engine=engine)
+    checkpoint_data = json.loads(first.read_text())
+    assert len(checkpoint_data["buffered"]["draft"]) > limit
+    assert len(checkpoint_data["population"][0]) <= limit
+    assert sum(e.tag.endswith("}polygon") for e in ElementTree.parse(svg).getroot()) <= limit
+    run(image, "-gi", first, "--generations", 29, "-go", resumed, engine=engine)
+    out, _ = run(image, *options, "--generations", 45, "-go", continuous, engine=engine)
+    data = json.loads(continuous.read_text())
+    assert data == json.loads(resumed.read_text())
+    assert len(data["population"][0]) == limit
+    assert "triangles (compress)" in out and "triangles (refine)" in out
+    assert all(int(count) <= limit for count in re.findall(r"Best individual: (\d+)", out))
+
+    run(image, "-gi", first, "--search", "greedy-gradient", "--generations", 1,
+        "-go", resumed, engine=engine)
+    assert "buffered" not in json.loads(resumed.read_text())
+    run(image, "-gi", resumed, "--search", "greedy-buffered", "--max-triangles", 4,
+        "--generations", 1, "-go", continuous, engine=engine)
+    imported = json.loads(continuous.read_text())
+    assert len(imported["population"][0]) <= 4 < len(imported["buffered"]["draft"])
+
+
+def buffered_color_refit_test(root, engine):
+    width = height = 9
+    under, over = (30, 180, 90), (210, 40, 140)
+    image = image_file(root / "buffered-fit.ppm", width, height, [
+        over if x + y <= 3 else under if x + y <= 8 else (0, 0, 0)
+        for y in range(height) for x in range(width)
+    ])
+    drawing = [
+        triangle((0, 0), (8, 0), (0, 8), (20, 40, 60, 255)),
+        triangle((0, 0), (3, 0), (0, 3), (80, 70, 60, 255))
+    ]
+    saved = checkpoint(root / "buffered-fit.json", [drawing], width, height)
+    data = json.loads(saved.read_text())
+    data.update(search="greedy-buffered", maxTriangles=2, greedyBatch=8,
+                buffered=dict(draft=drawing, phase=3, remaining=160))
+    saved.write_text(json.dumps(data))
+    out, _ = run(image, "-gi", saved, "--generations", 1, "--period", 1, engine=engine)
+    assert "Best individual: 2 0.00" in out
+
+
 EXE = str(Path(sys.argv[1]).resolve())
 ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
 with TemporaryDirectory(prefix="genalgo-test-") as temp:
@@ -303,3 +357,5 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     greedy_vertex_gradient_test(root, ENGINES[0])
     genetic_triangle_limit_test(root, ENGINES[0])
     greedy_pruning_test(root, ENGINES[0])
+    buffered_search_test(root, ENGINES[0])
+    buffered_color_refit_test(root, ENGINES[0])

@@ -2,6 +2,7 @@
 #define GENALGO_APPSTATE_HPP
 
 #include "base.hpp"
+#include "BufferedSearch.hpp"
 #include "GlobalConfig.hpp"
 #include "Population.hpp"
 
@@ -18,6 +19,7 @@ struct AppState {
     u32 greedyBatch = 0;
     u32 maxTriangles = 0;
     u32 pruneCost = 0;
+    std::optional<BufferedState> buffered;
     
     friend void serialize(JSONSerializerState& state, AppState const& self) {
         JSONObjectBuilder obj = state.serialize_object();
@@ -33,6 +35,8 @@ struct AppState {
             obj.add("greedyBatch", self.greedyBatch);
             if (self.pruneCost)
                 obj.add("pruneCost", self.pruneCost);
+            if (self.buffered)
+                obj.add("buffered", *self.buffered);
         }
     }
 
@@ -56,6 +60,12 @@ struct AppState {
             if (key == "search") return field(self.search, hasSearch);
             if (key == "greedyBatch") return field(self.greedyBatch, hasBatch);
             if (key == "pruneCost") return field(self.pruneCost, hasPruneCost);
+            if (key == "buffered") {
+                if (self.buffered)
+                    throw json_deserialize_exception("Duplicate checkpoint key: buffered");
+                consume(self.buffered.emplace());
+                return true;
+            }
             if (key == "maxTriangles" || key == "greedyTriangles")
                 return field(self.maxTriangles, hasTriangles);
             return false;
@@ -77,6 +87,8 @@ struct AppState {
             throw json_deserialize_exception("Checkpoint pruning cost is out of range");
         if (!greedy && (hasBatch || hasPruneCost))
             throw json_deserialize_exception("Greedy settings require a greedy checkpoint");
+        if (self.buffered && mode != SearchMode::greedyBuffered)
+            throw json_deserialize_exception("Buffered state requires a greedy-buffered checkpoint");
     }
 };
 

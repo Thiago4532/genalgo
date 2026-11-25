@@ -15,6 +15,10 @@ public:
                  bool useGradient, bool allowPruning);
 
     void step(Individual& current, FitnessEngine& engine, i64 round);
+    void grow(Individual& current, FitnessEngine& engine);
+    void removeBestLayer(Individual& current, FitnessEngine& engine, bool exhaustive);
+    void refitAllColors(Individual& current, FitnessEngine& engine);
+    void resetCanvas(Individual const& current);
     Population const& getCandidates() const { return proposals; }
 
 private:
@@ -24,6 +28,7 @@ private:
     Triangle proposeTriangle(i32 tile, i32 triangleCount) const;
     template <typename Sample>
     void fitColor(Triangle& triangle, Sample sample) const;
+    void proposeAddition(Individual const& current, std::discrete_distribution<i32>& picker, i32 trial);
     void proposeColorRefits(Individual const& current, i32 count);
     void proposePrunes(Individual const& current, i32 count);
     void proposeRebuilds(Individual const& current, std::discrete_distribution<i32>& picker,
@@ -31,11 +36,13 @@ private:
     void proposeGradientSteps(Individual const& current, i32 count);
     void refineTriangle(Triangle& triangle, bool atLimit) const;
     void addCandidate(Individual candidate, PixelBounds dirty, bool appended = false);
+    void prepare(Individual& current, FitnessEngine& engine);
 
     struct Change {
         PixelBounds dirty;
         bool appended;
     };
+    void accept(Individual& current, Individual const& candidate, Change const& change);
 
     Image const& image;
     i32 width;

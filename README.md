@@ -25,8 +25,8 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 
 Fresh runs use genetic search on CUDA by default. Press **S** in the window to see the original alongside the drawing. Close the window or hit **Ctrl+C** to save the SVG and checkpoint, then run the same command to pick up where you left off.
 
-- `--search genetic|greedy|greedy-gradient` chooses how to search.
-- `--max-triangles <n>` caps the triangles per drawing in any mode. New runs default to 500.
+- `--search genetic|greedy|greedy-gradient|greedy-buffered` chooses how to search.
+- `--max-triangles <n>` caps the triangles in the saved drawing. New runs default to 500.
 - `-e, --engine CUDA|MT|ST` chooses where to evaluate fitness. `MT` uses OpenMP and `ST` runs on one CPU thread.
 - `-g, --gen-file <file>` reads and writes the same checkpoint. Use `-gi, --gen-input` and `-go, --gen-output` for separate files.
 - `-s, --seed <seed>` sets the random seed. A checkpoint normally restores the RNG state. Passing a seed starts a new random sequence from the saved drawing or population.
@@ -46,9 +46,9 @@ In the preview, **N** and **P** cycle through the candidates, **R** returns to t
 
 Greedy search starts with a blank canvas and tries new triangles where the drawing has the most error. Once it hits the limit, it uses smaller batches to refine the drawing. It fits existing RGB values by weighted least squares, accounting for the layers above each triangle. It also tries replacing up to three nearby triangles together or moving a small layer to an area with more error. The best change still has to improve the regular fitness.
 
-Use `--search greedy-gradient` to add vertex moves suggested by a gradient. It softens the edges of one triangle to compute a direction, then tries integer steps and scores them with the usual rasterizer. You can switch between the two greedy modes on the same checkpoint.
+Use `--search greedy-gradient` to add vertex moves suggested by a gradient. It softens the edges of one triangle to compute a direction, then tries integer steps and scores them with the usual rasterizer. You can switch between greedy modes on the same checkpoint.
 
-Use `--greedy-batch` to set the maximum proposals per round (default 64). The checkpoint saves the search settings and the triangle limit. You can raise the limit when resuming with `--max-triangles`. The old `--greedy-triangles` flag still works as an alias.
+Use `--greedy-batch` to set the maximum proposals per batch (default 64). The checkpoint saves the search settings and the triangle limit. You can raise the limit when resuming with `--max-triangles`. The old `--greedy-triangles` flag still works as an alias.
 
 ![Best fitness over time on the Mona Lisa for genetic search and the original greedy mode](examples/monalisa/search-convergence.svg)
 
@@ -66,9 +66,25 @@ I reran the Mona Lisa test with the original greedy mode, the new greedy mode, a
 
 Both variants reached 550,000 sooner on most seeds. With seed 173, the original was quicker.
 
+### Buffered search
+
+`greedy-buffered` lets a working copy grow past the triangle limit, then compresses it by scoring removals and keeping the one that hurts fitness least. It refits the visible colors together and refines the compressed drawing. Later passes use smaller expansions to search for better layer combinations.
+
+```sh
+./build/genalgo -i examples/monalisa/monalisa.png --search greedy-buffered \
+  --max-triangles 100 -g build/monalisa-buffered-100.json \
+  -o build/monalisa-buffered-100.svg
+```
+
+With a limit of 100, the draft can reach 200 on the first pass and 120 on later passes. Compression can score several batches in one round. The SVG and the checkpoint's best drawing stay within the requested limit, even when the checkpoint also contains a larger draft to resume. You can import a bigger drawing from a greedy checkpoint with `-gi`. Use a separate `-go` file to keep the original.
+
+On the Mona Lisa, after six seconds on the RTX 3060 Laptop GPU with the same three seeds as the graph, the median fitness at 100 triangles was 482,174 for `greedy`, 480,963 for `greedy-gradient`, and 471,843 for `greedy-buffered`. The buffered mode won on two of the three seeds.
+
+I also resumed each of those three 100-triangle gradient checkpoints for four seconds with each mode. The median was 475,870 when continuing with gradients and 472,120 when switching to buffered search.
+
 ### Pruning
 
-Both greedy modes can remove triangles with `--prune-cost`. The search minimizes this score:
+The greedy modes can remove triangles with `--prune-cost`. The search minimizes this score:
 
 ```text
 visual fitness + (prune cost / 1,000,000) × blank-canvas fitness × triangle count

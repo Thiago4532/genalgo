@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <unistd.h>
 #include "AppState.hpp"
+#include "BufferedSearch.hpp"
 #include "CudaFitnessEngine.hpp"
 #include "FitnessEngine.hpp"
 #include "Individual.hpp"
@@ -34,7 +35,7 @@
 
 GA_NAMESPACE_BEGIN
 
-static bool readState(Population& pop, i64& nGen) {
+static bool readState(Population& pop, i64& nGen, std::optional<BufferedState>& buffer) {
     if (!globalCfg.inputFilename)
         return false;
 
@@ -89,14 +90,27 @@ static bool readState(Population& pop, i64& nGen) {
         constexpr i64 limit = std::numeric_limits<i32>::max() / 4;
         return std::abs(i64(p.x)) <= limit && std::abs(i64(p.y)) <= limit;
     };
-    for (auto const& individual : individuals) {
-        if (individual.size() > globalCfg.maxTriangles)
+    auto validateDrawing = [&](Individual const& individual, i32 limit) {
+        if (individual.size() > limit)
             throw std::runtime_error("Checkpoint drawing exceeds --max-triangles (" +
                                      std::to_string(globalCfg.maxTriangles) + ")");
         for (auto const& triangle : individual) {
             if (!validVertex(triangle.a) || !validVertex(triangle.b) || !validVertex(triangle.c))
                 throw std::runtime_error("Checkpoint vertex exceeds the supported coordinate range");
         }
+    };
+    bool bufferedMode = globalCfg.searchMode == SearchMode::greedyBuffered;
+    bool resumeDraft = bufferedMode && state.buffered && state.maxTriangles == u32(globalCfg.maxTriangles);
+    auto importLimit = bufferedMode && !resumeDraft && !globalCfg.breedDisabled
+        ? i32(GlobalConfig::maxSupportedTriangles) : globalCfg.maxTriangles;
+    for (auto const& individual : individuals)
+        validateDrawing(individual, importLimit);
+    if (resumeDraft) {
+        BufferedSearch::validate(*state.buffered, globalCfg.maxTriangles);
+        validateDrawing(state.buffered->draft,
+                        std::max(BufferedSearch::peakLimit(globalCfg.maxTriangles),
+                                 i32(GlobalConfig::maxSupportedTriangles)));
+        buffer = std::move(state.buffered);
     }
 
     if (!globalCfg.seedExplicit) {
@@ -111,7 +125,7 @@ static bool readState(Population& pop, i64& nGen) {
     return true;
 }
 
-static void saveState(Population& pop, i64 nGen) {
+static void saveState(Population& pop, i64 nGen, std::optional<BufferedState> const& buffer) {
     std::string temporary = std::string(globalCfg.outputFilename) + ".tmp.XXXXXX";
     int fd = mkstemp(temporary.data());
     if (fd < 0)
@@ -134,7 +148,8 @@ static void saveState(Population& pop, i64 nGen) {
         .search = searchModeName(globalCfg.searchMode.value_or(SearchMode::genetic)),
         .greedyBatch = globalCfg.greedyBatch.value_or(0),
         .maxTriangles = static_cast<u32>(globalCfg.maxTriangles),
-        .pruneCost = globalCfg.pruneCost.value_or(0)
+        .pruneCost = globalCfg.pruneCost.value_or(0),
+        .buffered = buffer
     });
     output.close();
     if (!output)
@@ -146,16 +161,18 @@ int main() {
     Population pop;
     i64 nGen = 1;
     globalRNG.seed(globalCfg.seed);
-    bool resumed = readState(pop, nGen);
+    std::optional<BufferedState> buffer;
+    bool resumed = readState(pop, nGen, buffer);
     auto searchMode = globalCfg.searchMode.value_or(SearchMode::genetic);
     bool greedyMode = isGreedy(searchMode);
     if (!greedyMode && globalCfg.greedyBatch)
-        throw std::runtime_error("--greedy-batch requires --search greedy or greedy-gradient");
+        throw std::runtime_error("--greedy-batch requires a greedy search mode");
     if (!greedyMode && globalCfg.pruneCost)
-        throw std::runtime_error("--prune-cost requires --search greedy or greedy-gradient");
+        throw std::runtime_error("--prune-cost requires a greedy search mode");
 
     u32 pruneCost = globalCfg.pruneCost.value_or(0);
     std::optional<GreedySearch> greedy;
+    std::optional<BufferedSearch> buffered;
     if (greedyMode) {
         globalCfg.greedyBatch = globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch);
         if (*globalCfg.greedyBatch > GlobalConfig::maxGreedyBatch)
@@ -163,9 +180,17 @@ int main() {
         auto& drawings = pop.getIndividuals();
         if (!resumed)
             drawings.emplace_back();
-        if (!globalCfg.breedDisabled)
-            greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, globalCfg.maxTriangles,
-                           searchMode == SearchMode::greedyGradient, pruneCost > 0);
+        if (!globalCfg.breedDisabled) {
+            if (searchMode == SearchMode::greedyBuffered) {
+                if (!buffer)
+                    buffer = BufferedSearch::start(drawings.front(), globalCfg.maxTriangles);
+                buffered.emplace(globalCfg.targetImage, *buffer, *globalCfg.greedyBatch,
+                                 globalCfg.maxTriangles, pruneCost > 0);
+            } else {
+                greedy.emplace(globalCfg.targetImage, drawings.front(), *globalCfg.greedyBatch, globalCfg.maxTriangles,
+                               searchMode == SearchMode::greedyGradient, pruneCost > 0);
+            }
+        }
     } else if (!resumed) {
         pop.populate();
     }
@@ -215,7 +240,7 @@ int main() {
     u32 logPeriod = globalCfg.logPeriod;
 
     if (greedyMode && logPeriod)
-        std::cout << searchModeName(searchMode) << " search with up to " << *globalCfg.greedyBatch << " proposals per round and a "
+        std::cout << searchModeName(searchMode) << " search with up to " << *globalCfg.greedyBatch << " proposals per batch and a "
                   << globalCfg.maxTriangles << "-triangle limit\n";
     if (pruneCost && logPeriod)
         std::cout << "Pruning cost: " << pruneCost << " ppm per triangle\n";
@@ -225,7 +250,9 @@ int main() {
         profiler.start("loop");
 
         profiler.start("evaluation", engineName);
-        if (greedy)
+        if (buffered)
+            buffered->step(pop.getIndividuals().front(), *engine, nGen);
+        else if (greedy)
             greedy->step(pop.getIndividuals().front(), *engine, nGen);
         else
             pop.evaluate(*engine);
@@ -244,9 +271,8 @@ int main() {
         profiler.start("render", "Render");
         if (renderPeriod && cGen % renderPeriod == 0) {
             if (renderer) {
-                auto const& preview = greedy && !greedy->getCandidates().getIndividuals().empty()
-                    ? greedy->getCandidates() : pop;
-                renderer->requestRender(bestIndividual, preview);
+                auto const& candidates = buffered ? buffered->getCandidates() : greedy ? greedy->getCandidates() : pop;
+                renderer->requestRender(bestIndividual, candidates.getIndividuals().empty() ? pop : candidates);
             }
         }
         profiler.stop("render");
@@ -273,6 +299,8 @@ int main() {
                 bestIndividual.getFitness() << " (improvement = " << 100.0 * decrease << "%)\n";
             if (pruneCost)
                 std::cout << "Objective: " << bestIndividual.getWeightedFitness() << '\n';
+            if (buffered)
+                std::cout << "Draft: " << buffer->draft.size() << " triangles (" << buffered->phaseName() << ")\n";
 
             ProfilerStopwatch& sLoop = profiler.getStopwatch("loop");
             auto printTime = [&](std::string_view name, i32 level, double time, bool printPercent = true) {
@@ -311,7 +339,7 @@ int main() {
     }
 
     if (globalCfg.outputFilename)
-        saveState(pop, nGen);
+        saveState(pop, nGen, buffer);
 
     if (globalCfg.outputSVG) {
         std::ofstream stream(globalCfg.outputSVG);

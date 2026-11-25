@@ -9,7 +9,7 @@
 GA_NAMESPACE_BEGIN
 
 enum class ConfigResult { ready, help, error };
-enum class SearchMode { genetic, greedy, greedyGradient };
+enum class SearchMode { genetic, greedy, greedyGradient, greedyBuffered };
 std::optional<SearchMode> parseSearchMode(std::string_view name);
 const char* searchModeName(SearchMode mode);
 constexpr bool isGreedy(SearchMode mode) { return mode != SearchMode::genetic; }
