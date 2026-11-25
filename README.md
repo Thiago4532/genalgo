@@ -25,7 +25,7 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 
 Fresh runs use genetic search on CUDA by default. Press **S** in the window to see the original alongside the drawing. Close the window or hit **Ctrl+C** to save the SVG and checkpoint, then run the same command to pick up where you left off.
 
-- `--search genetic|greedy|greedy-gradient|greedy-buffered` chooses how to search.
+- `--search genetic|greedy|greedy-gradient|greedy-buffered|greedy-adaptive` chooses how to search.
 - `--max-triangles <n>` caps the triangles in the saved drawing. New runs default to 500.
 - `-e, --engine CUDA|MT|ST` chooses where to evaluate fitness. `MT` uses OpenMP and `ST` runs on one CPU thread.
 - `-g, --gen-file <file>` reads and writes the same checkpoint. Use `-gi, --gen-input` and `-go, --gen-output` for separate files.
@@ -81,6 +81,26 @@ With a limit of 100, the draft can reach 200 on the first pass and 120 on later 
 On the Mona Lisa, after six seconds on the RTX 3060 Laptop GPU with the same three seeds as the graph, the median fitness at 100 triangles was 482,174 for `greedy`, 480,963 for `greedy-gradient`, and 471,843 for `greedy-buffered`. The buffered mode won on two of the three seeds.
 
 I also resumed each of those three 100-triangle gradient checkpoints for four seconds with each mode. The median was 475,870 when continuing with gradients and 472,120 when switching to buffered search.
+
+### Adaptive search
+
+`greedy-adaptive` fits RGB and opacity together for each geometry it tries. It accounts for the canvas underneath the triangle and the layers above it. Row sums make it cheap to compare vertex moves and edge shifts. The regular fitness engine scores the finalists.
+
+```sh
+./build/genalgo -i examples/monalisa/monalisa.png --search greedy-adaptive \
+  --max-triangles 100 -g build/monalisa-adaptive-100.json \
+  -o build/monalisa-adaptive-100.svg
+```
+
+At 100 triangles, the draft can grow to 200 from scratch and 110 on local rebuilds. The search can replace several layers in a region or start a new draft from a blank canvas. It keeps the best drawing within the limit. When switching from another greedy mode with a full 100-triangle checkpoint, it starts by refining that drawing.
+
+![Mona Lisa fitness over time with a 100-triangle budget](examples/monalisa/adaptive-convergence.svg)
+
+On the Mona Lisa, the median time to reach a fitness of 500,000 was 0.46 s for adaptive search and 2.09 s for buffered search. After ten seconds the medians were 433,358 and 468,058, with 100 triangles in every result. These runs used CUDA on an RTX 3060 Laptop GPU and seeds 173, 42, 2025, 7, and 987. The clock starts at process launch.
+
+I also ran each mode for eight seconds from the same three 100-triangle gradient checkpoints. Adaptive search finished at a median of 452,122, compared with 469,119 for buffered search.
+
+In a separate Nsight Systems run, both modes compressed the same draft from 200 to 100 triangles. Ranking removals before rendering reduced time in `rasterizeTiles` from 196.7 ms to 21.3 ms. The full compression loop averaged 3.36 ms per deletion in buffered search and 1.21 ms in adaptive search.
 
 ### Pruning
 
