@@ -151,6 +151,37 @@ def evolution_tests(root):
     assert background.tag.endswith("}rect") and background.get("fill") == "#000"
 
 
+def greedy_tests(root, engine):
+    width, height = 19, 17
+    image = image_file(root / "greedy.ppm", width, height, [
+        (20 + 9 * x, 25 + 10 * y, 50 + 5 * x) for y in range(height) for x in range(width)
+    ])
+    prefix = root / "greedy-prefix.json"
+    resumed = root / "greedy-resumed.json"
+    continuous = root / "greedy-continuous.json"
+    options = ["--search", "greedy", "--greedy-batch", 12, "--greedy-triangles", 8, "--seed", 42, "--period", 1]
+
+    run(image, *options, "--generations", 9, "-go", prefix, engine=engine)
+    run(image, "-gi", prefix, "--generations", 11, "-go", resumed, engine=engine)
+    output, _ = run(image, *options, "--generations", 20, "-go", continuous, engine=engine)
+    scores = [float(score) for score in re.findall(r"Best individual: \d+ ([\d.]+)", output)]
+    assert len(scores) == 20 and scores[-1] < scores[0]
+    assert scores == sorted(scores, reverse=True)
+    data = json.loads(continuous.read_text())
+    assert json.loads(resumed.read_text()) == data
+    assert data["search"] == "greedy" and data["greedyBatch"] == 12 and data["greedyTriangles"] == 8
+    assert len(data["population"]) == 1 and 0 < len(data["population"][0]) <= 8
+
+    _, err = run(image, "--search", "genetic", "-gi", prefix, "--generations", 1, status=1, engine=engine)
+    assert "Checkpoint search mode differs" in err
+
+    if engine == "ST":
+        run(image, "--search", "greedy", "--greedy-batch", 1, "--greedy-triangles", 4,
+            "--seed", 42, "--generations", 80, "-go", continuous, engine=engine)
+        data = json.loads(continuous.read_text())
+        assert len(data["population"][0]) == 4
+
+
 EXE = str(Path(sys.argv[1]).resolve())
 ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
 with TemporaryDirectory(prefix="genalgo-test-") as temp:
@@ -158,3 +189,4 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     fitness_tests(root)
     if "ST" in ENGINES:
         evolution_tests(root)
+    greedy_tests(root, ENGINES[0])

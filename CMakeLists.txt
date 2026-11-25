@@ -47,6 +47,7 @@ add_executable(genalgo
   src/JSONSerializer.cpp
   src/JSONDeserializer.cpp
   src/GlobalConfig.cpp
+  src/GreedySearch.cpp
 )
 
 target_compile_features(genalgo PRIVATE cxx_std_20)

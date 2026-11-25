@@ -13,6 +13,9 @@ struct AppState {
     u32& seed;
     Point<i32> size{};
     std::string rng;
+    std::string search;
+    u32 greedyBatch = 0;
+    u32 greedyTriangles = 0;
     
     friend void serialize(JSONSerializerState& state, AppState const& self) {
         JSONObjectBuilder obj = state.serialize_object();
@@ -22,11 +25,17 @@ struct AppState {
         obj.add("population", self.population);
         if (!self.rng.empty())
             obj.add("rng", self.rng);
+        if (self.search == "greedy") {
+            obj.add("search", self.search);
+            obj.add("greedyBatch", self.greedyBatch);
+            obj.add("greedyTriangles", self.greedyTriangles);
+        }
     }
 
     friend void deserialize(JSONDeserializerState& state, AppState& self) {
         bool hasSeed = false, hasGeneration = false, hasPopulation = false;
         bool hasSize = false, hasRng = false;
+        bool hasSearch = false, hasBatch = false, hasTriangles = false;
         state.consume_object_with([&](auto const& consume, std::string const& key) {
             auto field = [&](auto& value, bool& seen) {
                 if (seen)
@@ -40,6 +49,9 @@ struct AppState {
             if (key == "population") return field(self.population, hasPopulation);
             if (key == "size") return field(self.size, hasSize);
             if (key == "rng") return field(self.rng, hasRng);
+            if (key == "search") return field(self.search, hasSearch);
+            if (key == "greedyBatch") return field(self.greedyBatch, hasBatch);
+            if (key == "greedyTriangles") return field(self.greedyTriangles, hasTriangles);
             return false;
         });
 
@@ -47,6 +59,12 @@ struct AppState {
             throw json_deserialize_exception("Checkpoint is missing seed, generation, or population");
         if (hasRng && self.rng.empty())
             throw json_deserialize_exception("Checkpoint RNG state is empty");
+        if (hasSearch && self.search != "genetic" && self.search != "greedy")
+            throw json_deserialize_exception("Unknown checkpoint search mode");
+        if (self.search == "greedy" && (!self.greedyBatch || !self.greedyTriangles))
+            throw json_deserialize_exception("Greedy checkpoint is missing search settings");
+        if (self.search != "greedy" && (hasBatch || hasTriangles))
+            throw json_deserialize_exception("Greedy settings require a greedy checkpoint");
     }
 };
 

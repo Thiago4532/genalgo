@@ -3,10 +3,12 @@
 
 #include "Image.hpp"
 #include "base.hpp"
+#include <optional>
 
 GA_NAMESPACE_BEGIN
 
 enum class ConfigResult { ready, help, error };
+enum class SearchMode { genetic, greedy };
 
 // TODO: Possible encapsulation of configuration data
 struct GlobalConfig {
@@ -38,6 +40,12 @@ struct GlobalConfig {
     const char* fitnessEngine;
 
     bool breedDisabled;
+    std::optional<SearchMode> searchMode;
+    std::optional<u32> greedyBatch;
+    std::optional<u32> greedyTriangles;
+    static constexpr u32 defaultGreedyBatch = 64;
+    static constexpr u32 defaultGreedyTriangles = 100;
+    static constexpr u32 maxGreedyBatch = 1024;
 
     // Mutation parameters
     //   * Probabilities are mutually exclusive, they must sum to <= 1

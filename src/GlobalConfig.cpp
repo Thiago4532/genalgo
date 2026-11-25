@@ -19,10 +19,13 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  -g, --gen-file <file>    Read and write the same checkpoint\n");
     std::fprintf(out, "  -s, --seed <seed>        Seed for the random number generator (default = <platform-specific-random>)\n");
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
+    std::fprintf(out, "  --search <mode>          Search mode: genetic (default) or greedy\n");
+    std::fprintf(out, "  --greedy-batch <n>       Proposals per greedy round (default = %u)\n", GlobalConfig::defaultGreedyBatch);
+    std::fprintf(out, "  --greedy-triangles <n>   Triangle limit in greedy mode (default = %u)\n", GlobalConfig::defaultGreedyTriangles);
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
     std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
     std::fprintf(out, "  --no-render              Disable rendering\n");
-    std::fprintf(out, "  --no-breed               Disable breeding\n");
+    std::fprintf(out, "  --no-breed               Evaluate the current drawing or population without changing it\n");
     if (!in_help) return ConfigResult::error;
     std::fprintf(out, "Renderer keybindings:\n");
     std::fprintf(out, "  S                        Toggle showing the original image\n");
@@ -70,6 +73,9 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     outputFilename = nullptr;
     outputSVG = nullptr;
     fitnessEngine = "CUDA";
+    searchMode.reset();
+    greedyBatch.reset();
+    greedyTriangles.reset();
     breedDisabled = false;
     renderDisabled = false;
     generationLimit = 0;
@@ -129,6 +135,22 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
                 return print_usage();
             }
             fitnessEngine = argv[++i];
+        } else if (is_lopt(arg, "search")) {
+            if (++i < argc && std::strcmp(argv[i], "genetic") == 0)
+                searchMode = SearchMode::genetic;
+            else if (i < argc && std::strcmp(argv[i], "greedy") == 0)
+                searchMode = SearchMode::greedy;
+            else {
+                std::fprintf(stderr, "genalgo: --search requires genetic or greedy\n");
+                return print_usage();
+            }
+        } else if (is_lopt(arg, "greedy-batch") || is_lopt(arg, "greedy-triangles")) {
+            u32 value;
+            if (++i >= argc || !to_u32(argv[i], &value) || value == 0) {
+                std::fprintf(stderr, "genalgo: %s requires a positive integer\n", arg);
+                return print_usage();
+            }
+            (is_lopt(arg, "greedy-batch") ? greedyBatch : greedyTriangles) = value;
         } else if (is_lopt(arg, "period")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "genalgo: Missing period after --period\n");
