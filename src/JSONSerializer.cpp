@@ -9,6 +9,21 @@ GA_NAMESPACE_BEGIN
     throw json_serialize_exception("Multiple returns while serializing JSON");
 }
 
+static void write_string(std::ostream& os, std::string_view value) {
+    constexpr char hex[] = "0123456789abcdef";
+    os << '"';
+    for (unsigned char c : value) {
+        if (c < 0x20) {
+            os << "\\u00" << hex[c >> 4] << hex[c & 15];
+        } else {
+            if (c == '"' || c == '\\')
+                os << '\\';
+            os << static_cast<char>(c);
+        }
+    }
+    os << '"';
+}
+
 JSONObjectBuilder::JSONObjectBuilder(std::ostream& os) : os(os) {
     os << '{';
 }
@@ -24,7 +39,8 @@ void JSONObjectBuilder::add_key(std::string_view name) {
         separator = true;
     }
 
-    os << '"' << name << "\":";
+    write_string(os, name);
+    os << ':';
 }
 
 JSONArrayBuilder::JSONArrayBuilder(std::ostream& os) : os(os) {
@@ -52,7 +68,7 @@ void JSONSerializerState::begin_return() {
 template<std::integral T>
 void JSONSerializerState::serialize_number(T value) {
     begin_return();
-    os << value;
+    os << +value;
 }
 
 template void JSONSerializerState::serialize_number<i8>(i8 value);
@@ -66,9 +82,7 @@ template void JSONSerializerState::serialize_number<u64>(u64 value);
 
 void JSONSerializerState::serialize_string(std::string_view value) {
     begin_return();
-    
-    // TODO: Escape characters
-    os << '"' << value << '"';
+    write_string(os, value);
 }
 
 void JSONSerializerState::serialize_null() {

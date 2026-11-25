@@ -2,10 +2,15 @@
 #include <atomic>
 #include <csignal>
 #include <cstring>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <optional>
 #include <fstream>
 #include <stack>
+#include <sstream>
+#include <stdexcept>
+#include <unistd.h>
 #include "AppState.hpp"
 #include "CudaFitnessEngine.hpp"
 #include "FitnessEngine.hpp"
@@ -27,67 +32,103 @@
 
 GA_NAMESPACE_BEGIN
 
-static bool setupConfiguration(int argc, char* argv[]) {
-    // Initialization order:
-    // 1. globalCfg
-    // 2. globalRNG
-    // These objects must be initialized before everything else
-    if (!globalCfg.setup(argc, argv))
-        return false;
-
-    globalRNG.seed(globalCfg.seed);
-    return true;
-}
-
-static int readState(Population& pop, i64& nGen) {
+static bool readState(Population& pop, i64& nGen) {
     if (!globalCfg.inputFilename)
-        return 0;
+        return false;
 
     std::ifstream input(globalCfg.inputFilename);
     if (!input) {
-        if (globalCfg.outputFilename && std::strcmp(globalCfg.inputFilename, globalCfg.outputFilename) == 0) {
+        if (globalCfg.outputFilename && std::strcmp(globalCfg.inputFilename, globalCfg.outputFilename) == 0 &&
+            !std::filesystem::exists(globalCfg.inputFilename)) {
             std::cerr << "genalgo: Warning: Input file does not exist, but continuing anyway..." << std::endl;
-            return 0;
+            return false;
         }
-        std::cerr << "genalgo: Failed to open file: " << globalCfg.inputFilename << std::endl;
-        return -1;
+        throw std::runtime_error(std::string("Failed to open checkpoint: ") + globalCfg.inputFilename);
     }
 
+    u32 checkpointSeed{};
+    auto const& image = globalCfg.targetImage;
     AppState state {
         .population = pop,
         .generation = nGen,
-        .seed = globalCfg.seed
+        .seed = checkpointSeed,
+        .size = {image.getWidth(), image.getHeight()}
     };
 
     json::deserialize(input, state);
-    if (state.size.x != globalCfg.targetImage.getWidth() || state.size.y != globalCfg.targetImage.getHeight()) {
-        std::cerr << "genalgo: Error while loading state: Target image size mismatch" << std::endl;
-        std::cerr << "         You must use the same image used in the gen-input file" << std::endl;
-        return -1;
+    if (state.size.x != image.getWidth() || state.size.y != image.getHeight())
+        throw std::runtime_error("Checkpoint and target image sizes differ");
+    if (nGen < 0 || nGen == std::numeric_limits<i64>::max())
+        throw std::runtime_error("Checkpoint generation is out of range");
+
+    auto const& individuals = pop.getIndividuals();
+    if (individuals.empty() || individuals.size() > 65535)
+        throw std::runtime_error("Checkpoint population must contain 1 to 65535 individuals");
+    globalCfg.populationSize = individuals.size();
+    // Older checkpoints intentionally contain triangles that extend beyond the image.
+    auto validVertex = [](Point<i32> p) {
+        constexpr i64 limit = std::numeric_limits<i32>::max() / 4;
+        return std::abs(i64(p.x)) <= limit && std::abs(i64(p.y)) <= limit;
+    };
+    for (auto const& individual : individuals) {
+        if (individual.size() > globalCfg.maxTriangles)
+            throw std::runtime_error("Checkpoint individual exceeds the triangle limit");
+        for (auto const& triangle : individual) {
+            if (!validVertex(triangle.a) || !validVertex(triangle.b) || !validVertex(triangle.c))
+                throw std::runtime_error("Checkpoint vertex exceeds the supported coordinate range");
+        }
     }
 
-    return 1;
+    if (!globalCfg.seedExplicit) {
+        globalCfg.seed = checkpointSeed;
+        globalRNG.seed(checkpointSeed);
+        if (!state.rng.empty()) {
+            std::istringstream rng(state.rng);
+            if (!(rng >> globalRNG) || (rng >> std::ws).peek() != std::char_traits<char>::eof())
+                throw std::runtime_error("Invalid checkpoint RNG state");
+        }
+    }
+    return true;
+}
+
+static void saveState(Population& pop, i64 nGen) {
+    std::string temporary = std::string(globalCfg.outputFilename) + ".tmp.XXXXXX";
+    int fd = mkstemp(temporary.data());
+    if (fd < 0)
+        throw std::runtime_error(std::string("Failed to create checkpoint next to ") + globalCfg.outputFilename);
+    close(fd);
+    defer {
+        std::error_code error;
+        std::filesystem::remove(temporary, error);
+    };
+
+    std::ofstream output(temporary);
+    std::ostringstream rng;
+    rng << globalRNG;
+    json::serialize(output, AppState {
+        .population = pop,
+        .generation = nGen,
+        .seed = globalCfg.seed,
+        .size = {globalCfg.targetImage.getWidth(), globalCfg.targetImage.getHeight()},
+        .rng = rng.str()
+    });
+    output.close();
+    if (!output)
+        throw std::runtime_error(std::string("Failed to write checkpoint: ") + globalCfg.outputFilename);
+    std::filesystem::rename(temporary, globalCfg.outputFilename);
 }
 
 int main() {
     Population pop;
-    i64 nGen;
-
-    switch (readState(pop, nGen)) {
-    case 0:
-        nGen = 1;
+    i64 nGen = 1;
+    globalRNG.seed(globalCfg.seed);
+    if (!readState(pop, nGen))
         pop.populate();
-        break;
-    case 1:
-        break; // State loaded successfully
-    case -1:
-        return 1;
-    }
 
     auto engine = []() -> std::unique_ptr<FitnessEngine> {
         std::string fitnessEngine = globalCfg.fitnessEngine;
         for (char& c : fitnessEngine)
-            c = std::toupper(c);
+            c = std::toupper(static_cast<unsigned char>(c));
 
         if (fitnessEngine == "CUDA") {
             return std::make_unique<CudaFitnessEngine>();
@@ -108,12 +149,12 @@ int main() {
 
     // Renderer must always be done in other thread, since
     // the main thread may use the GPU for computation.
-    SFMLRenderer* renderer = nullptr;
+    std::unique_ptr<SFMLRenderer> renderer;
     if (!globalCfg.renderDisabled)
-        renderer = new SFMLRenderer();
+        renderer = std::make_unique<SFMLRenderer>();
 
     Individual bestIndividual;
-    f64 oldBestFitness = std::numeric_limits<f64>::max();
+    std::optional<f64> oldBestFitness;
     auto shouldStop = [&]() {
         return SignalHandler::interrupted()
             || (renderer ? renderer->exited() : false);
@@ -123,7 +164,8 @@ int main() {
     u32 logPeriod = globalCfg.logPeriod;
 
     std::cout << std::fixed << std::setprecision(2);
-    for (i64 cGen = 1; !shouldStop(); ++cGen, ++nGen) {
+    for (i64 cGen = 1; !shouldStop() && nGen < std::numeric_limits<i64>::max() &&
+         (!globalCfg.generationLimit || cGen <= globalCfg.generationLimit); ++cGen, ++nGen) {
         profiler.start("loop");
 
         profiler.start("evaluation", engineName);
@@ -143,7 +185,7 @@ int main() {
         profiler.start("render", "Render");
         if (renderPeriod && cGen % renderPeriod == 0) {
             if (renderer)
-                renderer->requestRender(nGen, bestIndividual, pop);
+                renderer->requestRender(bestIndividual, pop);
         }
         profiler.stop("render");
 
@@ -158,7 +200,9 @@ int main() {
             std::cout << "Generation " << nGen << '\n';
             std::cout << "Seed " << globalCfg.seed << '\n';
             
-            f64 decrease = (oldBestFitness - bestIndividual.getFitness()) / oldBestFitness;
+            f64 decrease = oldBestFitness && *oldBestFitness > 0
+                ? (*oldBestFitness - bestIndividual.getFitness()) / *oldBestFitness
+                : 0;
             oldBestFitness = bestIndividual.getFitness();
 
             // Print normal fitness instead of weighted fitness
@@ -202,29 +246,15 @@ int main() {
         }
     }
 
-    if (globalCfg.outputFilename) {
-        std::ofstream output(globalCfg.outputFilename);
-        if (!output) {
-            std::cerr << "genalgo: Failed to open file " << globalCfg.outputFilename << std::endl;
-            std::cerr << "genalgo: Unable to save state!" << std::endl;
-        } else {
-            json::serialize(output, AppState {
-                    .population = pop,
-                    .generation = nGen,
-                    .seed = globalCfg.seed,
-                    .size = {globalCfg.targetImage.getWidth(), globalCfg.targetImage.getHeight()}
-                    });
-        }
-    }
+    if (globalCfg.outputFilename)
+        saveState(pop, nGen);
 
     if (globalCfg.outputSVG) {
         std::ofstream stream(globalCfg.outputSVG);
-        if (!stream) {
-            std::cerr << "genalgo: Failed to open file " << globalCfg.outputSVG << std::endl;
-            std::cerr << "         Unable to save SVG!" << std::endl;
-        } else {
-            bestIndividual.toSVG(stream);
-        }
+        bestIndividual.toSVG(stream);
+        stream.close();
+        if (!stream)
+            throw std::runtime_error(std::string("Failed to write SVG: ") + globalCfg.outputSVG);
     }
     return 0;
 }
@@ -233,12 +263,19 @@ GA_NAMESPACE_END
 
 // Entry point
 int main(int argc, char* argv[]) {
-    // genalgo::JSONDeserializerState::my_main();
-    // return 0;
-
     genalgo::SignalHandler::setup();
-    if (!genalgo::setupConfiguration(argc, argv))
+    try {
+        switch (genalgo::globalCfg.setup(argc, argv)) {
+        case genalgo::ConfigResult::ready:
+            return genalgo::main();
+        case genalgo::ConfigResult::help:
+            return 0;
+        case genalgo::ConfigResult::error:
+            return 1;
+        }
+    } catch (std::exception const& e) {
+        std::cerr << "genalgo: " << e.what() << '\n';
         return 1;
-
-    return genalgo::main();
+    }
+    return 1;
 }

@@ -34,15 +34,21 @@ void JSONDeserializerState::consume_whitespaces() {
 }
 
 static u64 read_number(std::istream& is, u64 max) {
+    if (!is_digit(is.peek()))
+        throw json_deserialize_exception("Expected number while deserializing JSON number");
+    if (is.peek() == '0') {
+        is.get();
+        if (is_digit(is.peek()))
+            throw json_deserialize_exception("Leading zero in JSON number");
+        return 0;
+    }
     u64 value = 0;
     while (is_digit(is.peek())) {
         char c = is.get();
         u64 digit = c - '0';
-        if (10 * value + digit < value)
+        if (digit > max || value > (max - digit) / 10)
             throw_overflow();
         value = 10 * value + digit;
-        if (value > max)
-            throw_overflow();
     }
     return value;
 }
@@ -50,14 +56,15 @@ static u64 read_number(std::istream& is, u64 max) {
 template<std::integral T>
 void JSONDeserializerState::consume_number(T& value) {
     consume_whitespaces();
-    if (std::is_signed_v<T> && is.peek() == '-') {
-        is.get();
-        u64 MAX = static_cast<u64>(std::numeric_limits<T>::max()) + 1;
-        value = -static_cast<T>(read_number(is, MAX));
-        return;
+    if constexpr (std::is_signed_v<T>) {
+        if (is.peek() == '-') {
+            is.get();
+            u64 limit = static_cast<u64>(std::numeric_limits<T>::max()) + 1;
+            u64 magnitude = read_number(is, limit);
+            value = magnitude == limit ? std::numeric_limits<T>::min() : -static_cast<T>(magnitude);
+            return;
+        }
     }
-    if (!is_digit(is.peek()))
-        throw json_deserialize_exception("Expected number while deserializing JSON number");
 
     value = static_cast<T>(read_number(is, std::numeric_limits<T>::max()));
 }
@@ -204,6 +211,7 @@ bool _JSONObjectConsumer::consume_key(std::string& key) {
     }
 
     state.consume_string(key);
+    state.consume_whitespaces();
     if (is.peek() != ':')
         throw json_deserialize_exception("Object: Expected ':' after key");
     is.get();

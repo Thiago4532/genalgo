@@ -1,8 +1,7 @@
 #include "SFMLRenderer.hpp"
 #include "GlobalConfig.hpp"
 
-#include <cmath>
-#include <cstring>
+#include <algorithm>
 #include <iostream>
 #include <thread>
 #include <SFML/Graphics.hpp>
@@ -11,210 +10,158 @@ GA_NAMESPACE_BEGIN
 
 class SFMLRenderer::RendererImpl {
 public:
-    RendererImpl(SFMLRenderer& self);
+    explicit RendererImpl(SFMLRenderer& self);
     ~RendererImpl();
-
-    void renderLoop();
-    void processRenderRequest();
-    void update();
-
 private:
-    SFMLRenderer& self;
-    std::thread renderThread;
-    std::atomic<bool> flagExit;
+    void renderLoop();
+    void drawIndividual(sf::RenderTexture& texture, float scale) const;
+    bool takeSnapshot();
 
-    // Render thread only
-    sf::RenderTexture renderTexture;
+    SFMLRenderer& self;
+    std::atomic<bool> flagExit{false};
+    Snapshot current;
     i32 index = -1;
-    float scale;
+    std::thread renderThread;
 };
 
 SFMLRenderer::RendererImpl::RendererImpl(SFMLRenderer& self)
-    : self(self),
-      flagExit(false)
-{
-    renderThread = std::thread(&RendererImpl::renderLoop, this);
-
-    if (globalCfg.renderScale == 0)
-        scale = 1.0;
-    else if (globalCfg.renderScale > 0)
-        scale = globalCfg.renderScale;
-    else
-        scale = 1.0 / -globalCfg.renderScale;
-
-    scale = globalCfg.renderScale;
-}
+    : self(self), renderThread(&RendererImpl::renderLoop, this) {}
 
 SFMLRenderer::RendererImpl::~RendererImpl() {
     flagExit.store(true, std::memory_order_relaxed);
     renderThread.join();
 }
 
-static void transform(sf::Color* data, f64* weights, i32 width, i32 height) {
-    return;
-    for (i32 y = 0; y < height; ++y) {
-        for (i32 x = 0; x < width; ++x) {
-            auto& c = data[y * width + x];
-            i32 idx = (y * width + x);
-            f64 gray = static_cast<u8>(0.299 * c.r +
-                                       0.587 * c.g +
-                                       0.114 * c.b);
-
-            f64 weight = 1.0 - weights[idx];
-            if (weight < 0 || weight > 1) {
-                std::cerr << "Invalid weight: " << weight << std::endl;
-                std::abort();
-            }
-            c.r = (u8)(weight * 255.0);
-            c.g = 0;
-            c.b = 0;
-            c.a = 255;
-        }
-    }
-}
-
 void SFMLRenderer::RendererImpl::renderLoop() {
-    i32 width = globalCfg.targetImage.getWidth();
-    i32 height = globalCfg.targetImage.getHeight();
-
-    sf::RenderWindow window(sf::VideoMode(width * scale, height * scale), "Genetic Algorithm - Best Individual", sf::Style::Default & ~sf::Style::Resize);
+    auto const& target = globalCfg.targetImage;
+    auto width = target.getWidth();
+    auto height = target.getHeight();
+    sf::RenderWindow window(sf::VideoMode(width, height), "Genetic Algorithm - Best Individual",
+                            sf::Style::Default & ~sf::Style::Resize);
     window.setVerticalSyncEnabled(true);
-    window.setActive(true);
-
-    renderTexture.create(width * scale, height * scale);
-
-    sf::Color* targetData = new sf::Color[width * height];
-    static_assert(sizeof(sf::Color) == 4 * sizeof(u8), "sf::Color must be 4 bytes");
-    std::memcpy(targetData, globalCfg.targetImage.getData(), width * height * 4);
-    transform(targetData, globalCfg.targetImage.getWeights(), width, height);
-
+    sf::RenderTexture texture;
     sf::Image targetImage;
-    targetImage.create(width, height, reinterpret_cast<u8*>(targetData));
+    targetImage.create(width, height, target.getData());
     sf::Texture targetTexture;
-    targetTexture.loadFromImage(targetImage);
+    if (!texture.create(width, height) || !targetTexture.loadFromImage(targetImage)) {
+        std::cerr << "genalgo: Unable to create preview textures\n";
+        self.renderExited.store(true, std::memory_order_relaxed);
+        return;
+    }
 
-    sf::Sprite sprite(renderTexture.getTexture());
+    sf::Sprite sprite(texture.getTexture());
     sf::Sprite targetSprite(targetTexture);
-    auto updateTarget = [&]() {
-        targetSprite.setPosition(width * scale, 0);
-        targetSprite.setScale(
-            static_cast<float>(scale),
-            static_cast<float>(scale)
-        );
-    };
-    updateTarget();
-
+    i32 zoom = 1;
+    float scale = 1;
     bool showOriginal = false;
-    auto updateScale = [&]() {
-        if (globalCfg.renderScale == 0)
-            scale = 1.0;
-        else if (globalCfg.renderScale > 0)
-            scale = globalCfg.renderScale;
-        else
-            scale = 1.0 / -globalCfg.renderScale;
-        
-        window.setSize(sf::Vector2u(width * scale * (showOriginal ? 2 : 1), height * scale));
-        renderTexture.create(width * scale, height * scale);
-        sprite.~Sprite();
-        new (&sprite) sf::Sprite(renderTexture.getTexture());
-        updateTarget();
-        update();
+
+    auto resize = [&]() {
+        auto size = texture.getSize();
+        window.setSize({size.x * (showOriginal ? 2u : 1u), size.y});
+        window.setView(sf::View(sf::FloatRect(0, 0, window.getSize().x, window.getSize().y)));
+        targetSprite.setPosition(size.x, 0);
+        targetSprite.setScale(scale, scale);
     };
 
-    while (window.isOpen()) {
-        if (flagExit.load(std::memory_order_relaxed)) {
-            window.close();
-            break;
-        }
+    auto updateZoom = [&](i32 requested) {
+        float next = requested > 0 ? requested : 1.0f / (2.0f - requested);
+        auto size = sf::Vector2u(std::max(1.0f, width * next), std::max(1.0f, height * next));
+        auto limit = sf::Texture::getMaximumSize();
+        if (size.x > limit || size.y > limit || !texture.create(size.x, size.y))
+            return;
+        zoom = requested;
+        scale = next;
+        sprite = sf::Sprite(texture.getTexture());
+        resize();
+    };
 
+    drawIndividual(texture, scale);
+    while (!flagExit.load(std::memory_order_relaxed) && window.isOpen()) {
+        bool redraw = takeSnapshot();
         sf::Event event;
         while (window.pollEvent(event)) {
             if (event.type == sf::Event::Closed) {
-                flagExit.store(true, std::memory_order_relaxed);
+                window.close();
+                break;
             }
-            if (event.type == sf::Event::Resized) {
+            if (event.type == sf::Event::Resized && event.size.width && event.size.height)
                 window.setView(sf::View(sf::FloatRect(0, 0, event.size.width, event.size.height)));
-            }
-
-            if (event.type == sf::Event::KeyPressed) {
-                if (event.key.code == sf::Keyboard::S) {
-                    showOriginal = !showOriginal;
-                    window.setSize(sf::Vector2u(width * scale * (showOriginal ? 2 : 1), height * scale));
-                } else if (event.key.code == sf::Keyboard::R) {
-                    index = -1;
-                    window.setTitle("Genetic Algorithm - Best Individual");
-                    update();
-                } else if (event.key.code == sf::Keyboard::N) {
-                    index++;
-                    if (index >= globalCfg.populationSize)
-                        index = 0;
+            if (event.type != sf::Event::KeyPressed)
+                continue;
+            auto count = static_cast<i32>(current.population.getIndividuals().size());
+            switch (event.key.code) {
+            case sf::Keyboard::S:
+                showOriginal = !showOriginal;
+                resize();
+                break;
+            case sf::Keyboard::R:
+                index = -1;
+                window.setTitle("Genetic Algorithm - Best Individual");
+                redraw = true;
+                break;
+            case sf::Keyboard::N:
+            case sf::Keyboard::P:
+                if (count > 0) {
+                    if (event.key.code == sf::Keyboard::N)
+                        index = (index + 1) % count;
+                    else
+                        index = index <= 0 ? count - 1 : index - 1;
                     window.setTitle("Genetic Algorithm - Individual #" + std::to_string(index));
-                    update();
-                } else if (event.key.code == sf::Keyboard::P) {
-                    index--;
-                    if (index < 0)
-                        index = globalCfg.populationSize - 1;
-                    window.setTitle("Genetic Algorithm - Individual #" + std::to_string(index));
-                    update();
-                } else if (event.key.code == sf::Keyboard::Up) {
-                    globalCfg.renderScale++;
-                    if (globalCfg.renderScale == 0 || globalCfg.renderScale == -1)
-                        globalCfg.renderScale = 1;
-                    updateScale();
-                } else if (event.key.code == sf::Keyboard::Down) {
-                    globalCfg.renderScale--;
-                    if (globalCfg.renderScale == 0 || globalCfg.renderScale == -1)
-                        globalCfg.renderScale = -2;
-                    updateScale();
+                    redraw = true;
                 }
+                break;
+            case sf::Keyboard::Up:
+            case sf::Keyboard::Down:
+                updateZoom(std::clamp(zoom + (event.key.code == sf::Keyboard::Up ? 1 : -1),
+                                      std::min(0, 2 - std::max(width, height)), static_cast<i32>(sf::Texture::getMaximumSize())));
+                redraw = true;
+                break;
+            default:
+                break;
             }
         }
-
-        processRenderRequest();
-
+        if (!window.isOpen())
+            break;
+        if (redraw)
+            drawIndividual(texture, scale);
         window.clear(sf::Color::Black);
         window.draw(sprite);
-        window.draw(targetSprite);
+        if (showOriginal)
+            window.draw(targetSprite);
         window.display();
     }
-    self.renderExited = true;
+    self.renderExited.store(true, std::memory_order_relaxed);
 }
 
-void SFMLRenderer::RendererImpl::processRenderRequest() {
-    if (!self.renderRequested)
-        return;
-
-    update();
-    self.renderRequested = false;
+bool SFMLRenderer::RendererImpl::takeSnapshot() {
+    std::lock_guard lock(self.snapshotMutex);
+    if (!self.pending)
+        return false;
+    current = std::move(*self.pending);
+    self.pending.reset();
+    if (index >= static_cast<i32>(current.population.getIndividuals().size()))
+        index = -1;
+    return true;
 }
 
-void SFMLRenderer::RendererImpl::update() {
-    auto& individual = index == -1 ? self.bestIndividual : self.population.getIndividuals()[index];
-    i32 width = globalCfg.targetImage.getWidth();
-    i32 height = globalCfg.targetImage.getHeight();
-
-    sf::VertexArray vA(sf::Triangles, individual.size() * 3);
-
-    float scale = this->scale;
-    for (i32 i = 0; i < individual.size(); ++i) {
-        Triangle const& t = individual[i];
-        sf::Color color(t.color.r, t.color.g, t.color.b, t.color.a);
-
-        vA.append(sf::Vertex(scale * sf::Vector2f(t.a.x, height - t.a.y), color));
-        vA.append(sf::Vertex(scale * sf::Vector2f(t.b.x, height - t.b.y), color));
-        vA.append(sf::Vertex(scale * sf::Vector2f(t.c.x, height - t.c.y), color));
+void SFMLRenderer::RendererImpl::drawIndividual(sf::RenderTexture& texture, float scale) const {
+    auto const& individual = index == -1 ? current.best : current.population.getIndividuals()[index];
+    sf::VertexArray vertices(sf::Triangles, individual.size() * 3);
+    std::size_t vertex = 0;
+    for (auto const& triangle : individual) {
+        auto const& c = triangle.color;
+        sf::Color color(c.r, c.g, c.b, c.a);
+        for (auto position : {triangle.a, triangle.b, triangle.c}) {
+            auto pixel = sf::Vector2f(position.x, position.y);
+            vertices[vertex++] = sf::Vertex(scale * pixel, color);
+        }
     }
-
-    renderTexture.clear();
-    renderTexture.draw(vA);
+    texture.clear(sf::Color::Black);
+    texture.draw(vertices);
+    texture.display();
 }
 
-SFMLRenderer::SFMLRenderer()
-    : renderRequested(false),
-      renderExited(false),
-      impl(std::make_unique<RendererImpl>(*this))
-{ }
-
+SFMLRenderer::SFMLRenderer() : impl(std::make_unique<RendererImpl>(*this)) {}
 SFMLRenderer::~SFMLRenderer() = default;
 
 GA_NAMESPACE_END

@@ -6,6 +6,8 @@
 
 GA_NAMESPACE_BEGIN
 
+enum class ConfigResult { ready, help, error };
+
 // TODO: Possible encapsulation of configuration data
 struct GlobalConfig {
     // Target image 
@@ -68,8 +70,10 @@ struct GlobalConfig {
 
     // Seed for the random number generator
     u32 seed; 
+    bool seedExplicit;
+    u32 generationLimit;
 
-    bool setup(int argc, char* argv[]);
+    ConfigResult setup(int argc, char* argv[]);
     void loadConstants();
 };
 

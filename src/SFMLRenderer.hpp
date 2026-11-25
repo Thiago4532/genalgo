@@ -5,6 +5,8 @@
 #include "Population.hpp"
 #include <atomic>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 GA_NAMESPACE_BEGIN
 
@@ -13,12 +15,11 @@ public:
     SFMLRenderer();
     ~SFMLRenderer(); 
 
-    bool requestRender(i32 nGen, Individual& best, Population& pop) {
-        if (renderRequested)
+    bool requestRender(Individual const& best, Population const& pop) {
+        std::lock_guard lock(snapshotMutex);
+        if (pending)
             return false;
-        bestIndividual = best;
-        population = pop;
-        renderRequested = true;
+        pending.emplace(Snapshot{best, pop});
         return true;
     }
 
@@ -26,10 +27,14 @@ public:
         return renderExited.load(std::memory_order_relaxed);
     }
 private:
-    std::atomic<bool> renderRequested;
-    std::atomic<bool> renderExited;
-    Individual bestIndividual;
-    Population population;
+    struct Snapshot {
+        Individual best;
+        Population population;
+    };
+
+    std::atomic<bool> renderExited{false};
+    std::mutex snapshotMutex;
+    std::optional<Snapshot> pending;
 
     class RendererImpl;
     std::unique_ptr<RendererImpl> impl;

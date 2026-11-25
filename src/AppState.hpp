@@ -3,7 +3,6 @@
 
 #include "base.hpp"
 #include "Population.hpp"
-#include "GlobalConfig.hpp"
 
 GA_NAMESPACE_BEGIN
 
@@ -12,7 +11,8 @@ struct AppState {
     Population& population;
     i64& generation;
     u32& seed;
-    Point<i32> size;
+    Point<i32> size{};
+    std::string rng;
     
     friend void serialize(JSONSerializerState& state, AppState const& self) {
         JSONObjectBuilder obj = state.serialize_object();
@@ -20,21 +20,33 @@ struct AppState {
         obj.add("generation", self.generation);
         obj.add("size", self.size);
         obj.add("population", self.population);
+        if (!self.rng.empty())
+            obj.add("rng", self.rng);
     }
 
     friend void deserialize(JSONDeserializerState& state, AppState& self) {
-        // TODO: When the JSON API become mature enough, allow size to be a optional field
-        // self.size = {globalCfg.targetImage.getWidth(), globalCfg.targetImage.getHeight()};
+        bool hasSeed = false, hasGeneration = false, hasPopulation = false;
+        bool hasSize = false, hasRng = false;
+        state.consume_object_with([&](auto const& consume, std::string const& key) {
+            auto field = [&](auto& value, bool& seen) {
+                if (seen)
+                    throw json_deserialize_exception("Duplicate checkpoint key: " + key);
+                consume(value);
+                seen = true;
+                return true;
+            };
+            if (key == "seed") return field(self.seed, hasSeed);
+            if (key == "generation") return field(self.generation, hasGeneration);
+            if (key == "population") return field(self.population, hasPopulation);
+            if (key == "size") return field(self.size, hasSize);
+            if (key == "rng") return field(self.rng, hasRng);
+            return false;
+        });
 
-        state.consume_object(
-            "seed", self.seed,
-            "generation", self.generation,
-            "size", self.size,
-            "population", self.population
-        );
-
-        if (self.generation < 0)
-            throw json_deserialize_exception("AppState: Generation must be non-negative");
+        if (!hasSeed || !hasGeneration || !hasPopulation)
+            throw json_deserialize_exception("Checkpoint is missing seed, generation, or population");
+        if (hasRng && self.rng.empty())
+            throw json_deserialize_exception("Checkpoint RNG state is empty");
     }
 };
 

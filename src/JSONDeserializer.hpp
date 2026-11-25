@@ -3,6 +3,7 @@
 
 #include "JSONDeserializer/fwd.hpp"
 #include <iosfwd>
+#include <istream>
 #include <stdexcept>
 #include <array>
 #include <functional>
@@ -117,11 +118,10 @@ private:
     private:
         template<std::size_t I> requires (I < N)
         void consume() {
-            // TODO: We can create a strict mode
-            if (!keys[I].second) {
-                keys[I].second = true;
-                ++num_found;
-            }
+            if (keys[I].second)
+                throw json_deserialize_exception("Object: Duplicate key: " + std::string(keys[I].first));
+            keys[I].second = true;
+            ++num_found;
             state.consume(std::get<I>(values));
         }
 
@@ -309,8 +309,12 @@ struct deserialize_fn {
     }
 
     template <JSONDeserializable T>
-    void operator()(std::istream& os, T& value) const {
-        JSONDeserializerState(os).consume(value);
+    void operator()(std::istream& is, T& value) const {
+        JSONDeserializerState state(is);
+        state.consume(value);
+        state.consume_whitespaces();
+        if (is.peek() != std::char_traits<char>::eof() || is.bad())
+            throw json_deserialize_exception("Unexpected input after JSON value");
     }
 };
 

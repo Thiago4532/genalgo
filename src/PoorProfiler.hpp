@@ -97,7 +97,7 @@ public:
     }
 private:
     std::vector<ProfilerStopwatch*> activeStopwatches;
-    std::unordered_map<const char*, ProfilerStopwatch*> stopwatchesMap;
+    std::unordered_map<std::string_view, ProfilerStopwatch*> stopwatchesMap;
     std::vector<ProfilerStopwatch> stopwatches;
 
     ProfilerStopwatch& newStopwatch(const char* name, const char* display);

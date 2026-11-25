@@ -1,4 +1,5 @@
 #include "GlobalConfig.hpp"
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -7,7 +8,7 @@
 GA_NAMESPACE_BEGIN
 GlobalConfig globalCfg;
 
-static bool print_usage(bool in_help = false) {
+static ConfigResult print_usage(bool in_help = false) {
     FILE* out = in_help ? stdout : stderr;
     std::fprintf(out, "Usage: genalgo -i <image> [options]\n");
     std::fprintf(out, "Options:\n");
@@ -15,12 +16,14 @@ static bool print_usage(bool in_help = false) {
     std::fprintf(out, "  -o, --output <svg>       Output SVG file\n");
     std::fprintf(out, "  -gi, --gen-input <file>  Input file to continue from\n");
     std::fprintf(out, "  -go, --gen-output <file> Output file to save the generation\n");
+    std::fprintf(out, "  -g, --gen-file <file>    Read and write the same checkpoint\n");
     std::fprintf(out, "  -s, --seed <seed>        Seed for the random number generator (default = <platform-specific-random>)\n");
     std::fprintf(out, "  -e, --engine <engine>    Fitness engine to use (default = CUDA)\n");
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
+    std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
     std::fprintf(out, "  --no-render              Disable rendering\n");
     std::fprintf(out, "  --no-breed               Disable breeding\n");
-    if (!in_help) return false;
+    if (!in_help) return ConfigResult::error;
     std::fprintf(out, "Renderer keybindings:\n");
     std::fprintf(out, "  S                        Toggle showing the original image\n");
     std::fprintf(out, "  R                        Reset to the best individual and update the display\n");
@@ -29,7 +32,7 @@ static bool print_usage(bool in_help = false) {
     std::fprintf(out, "  Up Arrow                 Increase render scale\n");
     std::fprintf(out, "  Down Arrow               Decrease render scale\n");
     std::fflush(out);
-    return false; // To be used in return statements
+    return ConfigResult::help;
 }
 
 static bool is_lopt(const char* name, const char *lopt) {
@@ -48,25 +51,22 @@ static bool is_opt(const char* name, const char *sopt, const char *lopt) {
 }
 
 static bool to_u32(const char* str, u32* out) {
-    char* end;
-    u32 val = std::strtoul(str, &end, 10);
-    if (*end != '\0')
-        return false;
-    if (val > std::numeric_limits<u32>::max())
-        return false;
-    *out = val;
-    return true;
+    auto end = str + std::strlen(str);
+    auto result = std::from_chars(str, end, *out);
+    return result.ec == std::errc{} && result.ptr == end;
 }
 
-bool GlobalConfig::setup(int argc, char* argv[]) {
+ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     inputFilename = nullptr;
     outputFilename = nullptr;
     outputSVG = nullptr;
     fitnessEngine = "CUDA";
     breedDisabled = false;
+    renderDisabled = false;
+    generationLimit = 0;
+    seedExplicit = false;
 
     const char* imageFilename = nullptr;
-    bool seedSet = false;
 
     u32 period = 50;
 
@@ -113,7 +113,7 @@ bool GlobalConfig::setup(int argc, char* argv[]) {
                 fprintf(stderr, "genalgo: Invalid seed, must be a u32 number\n");
                 return print_usage();
             }
-            seedSet = true;
+            seedExplicit = true;
         } else if (is_opt(arg, "e", "engine")) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "genalgo: Missing engine after -e/--engine\n");
@@ -129,6 +129,11 @@ bool GlobalConfig::setup(int argc, char* argv[]) {
                 fprintf(stderr, "genalgo: Invalid period, must be a u32 number\n");
                 return print_usage();
             }
+        } else if (is_lopt(arg, "generations")) {
+            if (++i >= argc || !to_u32(argv[i], &generationLimit)) {
+                std::fprintf(stderr, "genalgo: --generations requires a u32 number\n");
+                return print_usage();
+            }
         } else if (is_lopt(arg, "no-render")) {
             renderDisabled = true;
         } else if (is_lopt(arg, "no-breed")) {
@@ -142,16 +147,16 @@ bool GlobalConfig::setup(int argc, char* argv[]) {
     }
 
     if (imageFilename == nullptr) {
-        fprintf(stderr, "genalgo: A image file must be provided\n");
+        fprintf(stderr, "genalgo: An image file must be provided\n");
         return print_usage();
     }
 
     if (!targetImage.load(imageFilename)) {
         std::fprintf(stderr, "genalgo: Failed to load image: %s\n", imageFilename);
-        return false;
+        return ConfigResult::error;
     }
 
-    if (!seedSet)
+    if (!seedExplicit)
         seed = std::random_device{}();
 
     logPeriod = period;
@@ -160,7 +165,7 @@ bool GlobalConfig::setup(int argc, char* argv[]) {
     // TODO: No configuration should be hardcoded, maybe load those from a file
     // or from the command line itself.
     loadConstants();
-    return true;
+    return ConfigResult::ready;
 }
 
 void GlobalConfig::loadConstants() {
