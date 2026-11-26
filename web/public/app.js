@@ -19,27 +19,40 @@ function send(name, value) {
     socket.send(JSON.stringify({ name, value }));
 }
 
-function imageName(name) {
-  return name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+function labelImages(images) {
+  const counts = new Map();
+  const labels = images.map(({ name }) => name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' '));
+  for (const label of labels) {
+    const key = label.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return images.map((image, index) => ({
+    ...image,
+    label: counts.get(labels[index].toLowerCase()) > 1 ? image.name : labels[index],
+  }));
 }
 
 function updateGallery() {
   const gallery = element('gallery');
   const images = state?.images ?? [];
-  if (gallery.childElementCount !== images.length) {
-    gallery.replaceChildren(...images.map(({ name }, index) => {
+  if (gallery.childElementCount !== images.length || images.some(({ id, name }, index) => {
+    const card = gallery.children[index];
+    return card.dataset.image !== id || card.title !== name;
+  })) {
+    gallery.replaceChildren(...images.map(({ id, name, label }) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'thumbnail';
       button.title = name;
+      button.dataset.image = id;
       const image = new Image();
-      image.src = `/image/${index}`;
+      image.src = `/preview/${encodeURIComponent(id)}`;
       image.alt = '';
       image.loading = 'lazy';
-      const label = document.createElement('span');
-      label.textContent = imageName(name);
-      button.append(image, label);
-      button.addEventListener('click', () => send('select', index));
+      const caption = document.createElement('span');
+      caption.textContent = label;
+      button.append(image, caption);
+      button.addEventListener('click', () => send('select', id));
       return button;
     }));
   }
@@ -83,7 +96,7 @@ function sync() {
   element('import').disabled = !canControl;
   for (const name of actions)
     element(name).disabled = !canControl || !active;
-  element('title').textContent = active ? imageName(active.name) : 'Untitled';
+  element('title').textContent = active?.label ?? 'Untitled';
   element('empty').hidden = !connected || !!active;
   const connection = element('connection');
   connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused);
@@ -125,7 +138,7 @@ function connect() {
     }
     const message = JSON.parse(data);
     if (message.type === 'state') {
-      state = message;
+      state = { ...message, images: labelImages(message.images) };
       sync();
     } else if (message.type === 'style') {
       document.querySelector('link[rel="stylesheet"]').href = `/style.css?t=${Date.now()}`;

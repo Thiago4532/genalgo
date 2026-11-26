@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream, watch } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,7 @@ const worker = spawn(resolve(options.binary), args, {
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 let state, stateMessage, frame;
+let imageIndexes = new Map();
 let available = true;
 
 const controls = {
@@ -93,7 +94,8 @@ worker.stdout.on('data', (chunk) => {
     const payload = pending.subarray(5, length + 5);
     if (pending[4] === 83) {
       state = JSON.parse(payload.toString());
-      const images = state.images.map(({ name }) => ({ name }));
+      const images = state.images.map(({ name, path }) => ({ name, id: basename(dirname(path)) }));
+      imageIndexes = new Map(images.map(({ id }, index) => [id, index]));
       stateMessage = JSON.stringify({ type: 'state', ...state, images });
       broadcast(stateMessage);
     } else if (pending[4] === 70) {
@@ -164,9 +166,10 @@ async function serve(request, response) {
   if (asset) {
     asset = [join(publicDirectory, asset[0]), asset[1]];
   } else {
-    const match = /^\/image\/(\d+)$/.exec(url.pathname);
+    const match = /^\/preview\/([^/]+)$/.exec(url.pathname);
     if (match) {
-      const image = state?.images[Number(match[1])];
+      const index = imageIndexes.get(decodeURIComponent(match[1]));
+      const image = state?.images[index];
       if (image) asset = [image.path, 'image/png'];
     }
   }
@@ -201,9 +204,11 @@ server.on('upgrade', (request, socket, head) => {
       if (binary) return;
       try {
         const { name, value } = JSON.parse(raw.toString());
-        if (typeof name !== 'string' || !Object.hasOwn(controls, name) || !Number.isInteger(value)) return;
+        if (typeof name !== 'string' || !Object.hasOwn(controls, name)) return;
+        const setting = name === 'select' && typeof value === 'string' ? imageIndexes.get(value) : value;
+        if (!Number.isInteger(setting)) return;
         const [minimum, maximum] = controls[name]();
-        if (value >= minimum && value <= maximum) command(name, value);
+        if (setting >= minimum && setting <= maximum) command(name, setting);
       } catch {
         // Ignore malformed controls and keep the session connected.
       }
