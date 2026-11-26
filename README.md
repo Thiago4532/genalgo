@@ -27,7 +27,7 @@ The studio uses cached adaptive search with 100 triangles by default. When you s
 
 **Live** follows improvements as they arrive. **Buffered** finishes each transition before starting the next one. **Steps** sets how many search rounds can run ahead while the current drawing is moving.
 
-Drag **Triangles** to change the limit during a run. The slider goes up to 1,000 or the starting `--max-triangles` value if it is higher.
+The drawing responds as you drag **Triangles**. The slider goes up to 1,000 or the starting `--max-triangles` value if it is higher.
 
 Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again. The studio also accepts `--max-triangles` and `-e MT` or `-e ST`.
 

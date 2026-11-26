@@ -150,13 +150,14 @@ private:
     void pump(Layout const& layout);
     void click(Layout const& layout, XY mouse);
     void dragSlider(Layout const& layout, f32 x);
+    void applyTriangleDrag();
     void finishDrag();
     void setTriangleLimit(i32 value);
     void finishStepEdit(bool apply);
     void setPace();
     void import();
     void collect();
-    void select(std::size_t index);
+    void select(std::size_t index, bool freezeDrawing = true);
     void placeDrawing(bool limitChanged = false);
     void notify(sf::String message);
 
@@ -197,6 +198,7 @@ private:
     Slider dragging = Slider::none;
     sf::String notification;
     sf::Clock notificationAge;
+    sf::Clock triangleUpdateAge;
 };
 
 Window::Window(char const* initialImage, EngineFactory createEngine)
@@ -238,6 +240,7 @@ int Window::loop() {
             placeDrawing();
         }
         collect();
+        applyTriangleDrag();
         auto dt = std::min(.05f, tick.restart().asSeconds());
         animation.advance(dt, motionFrequency(motionSpeed));
         // Paint the completed drawing before collect can take the next one.
@@ -267,8 +270,11 @@ void Window::pump(Layout const& layout) {
             triangleSliderFocused = false;
             break;
         case sf::Event::MouseButtonReleased:
-            if (event.mouseButton.button == sf::Mouse::Left)
+            if (event.mouseButton.button == sf::Mouse::Left) {
+                if (dragging == Slider::triangles)
+                    dragSlider(layout, event.mouseButton.x);
                 finishDrag();
+            }
             break;
         case sf::Event::MouseButtonPressed:
             if (event.mouseButton.button == sf::Mouse::Left)
@@ -376,6 +382,15 @@ void Window::dragSlider(Layout const& layout, f32 x) {
     }
 }
 
+void Window::applyTriangleDrag() {
+    if (dragging != Slider::triangles || triangleSliderValue == triangleLimit)
+        return;
+    // Keep one resize in flight while dragging so new pointer events cannot starve it.
+    bool waitingForResize = !failed && animation.capacity() != std::size_t(triangleLimit);
+    if (!waitingForResize && triangleUpdateAge.getElapsedTime() >= sf::milliseconds(60))
+        setTriangleLimit(triangleSliderValue);
+}
+
 void Window::finishDrag() {
     if (std::exchange(dragging, Slider::none) == Slider::triangles)
         setTriangleLimit(triangleSliderValue);
@@ -385,7 +400,8 @@ void Window::setTriangleLimit(i32 value) {
     triangleSliderValue = std::clamp(value, 1, triangleSliderMax);
     if (triangleLimit != triangleSliderValue && active) {
         triangleLimit = triangleSliderValue;
-        select(*active);
+        triangleUpdateAge.restart();
+        select(*active, /*freezeDrawing=*/false);
     }
 }
 
@@ -449,12 +465,14 @@ void Window::collect() {
     }
 }
 
-void Window::select(std::size_t index) {
+void Window::select(std::size_t index, bool freezeDrawing) {
     active = index;
     failed = false;
     targetDrawing.reset();
-    animation.hold();
-    animationFinished = true;
+    if (freezeDrawing) {
+        animation.hold();
+        animationFinished = true;
+    }
     Drawing visible;
     animation.capture(visible);
 
