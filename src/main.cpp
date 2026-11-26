@@ -178,6 +178,8 @@ static std::unique_ptr<FitnessEngine> makeFitnessEngine() {
 }
 
 int main() {
+    if (globalCfg.studioWorker)
+        return studio::runWebWorker(globalCfg.studioInput, makeFitnessEngine);
     if (globalCfg.studio)
         return studio::run(globalCfg.studioInput, makeFitnessEngine);
 

@@ -33,6 +33,19 @@ The drawing responds as you drag **Triangles**. The slider goes up to 1,000 or t
 
 Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again. The studio also accepts `--max-triangles` and `-e MT` or `-e ST`.
 
+### Studio in the browser
+
+Build the project, then run this on the machine doing the search (Node.js 22 or newer):
+
+```sh
+npm ci --prefix web
+npm start --prefix web -- --host 192.168.1.10 --port 8080 --dev --image examples/monalisa/monalisa.png
+```
+
+Replace `192.168.1.10` with the machine's local IP and open that address on port 8080. All browsers share the same drawing and controls. **Watch view** opens the drawing without controls. The web gallery is stored in `build/web-studio`, or in the directory passed to `--data`.
+
+`--dev` reloads browser files as they change and keeps the search running. The web server uses CUDA by default. Pass `--engine MT` or `--engine ST` to search on the CPU.
+
 ## Run
 
 ```sh

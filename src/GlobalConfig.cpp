@@ -106,6 +106,7 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     requestedMaxTriangles.reset();
     breedDisabled = false;
     studio = false;
+    studioWorker = false;
     studioInput = nullptr;
     renderDisabled = false;
     generationLimit = 0;
@@ -211,6 +212,8 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
             renderDisabled = true;
         } else if (is_lopt(arg, "studio")) {
             studio = true;
+        } else if (is_lopt(arg, "studio-worker")) {
+            studio = studioWorker = true;
         } else if (is_lopt(arg, "no-breed")) {
             breedDisabled = true;
         } else if (is_opt(arg, "h", "help")) {

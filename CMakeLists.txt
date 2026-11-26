@@ -63,6 +63,7 @@ add_executable(genalgo
   src/studio/FilePicker.cpp
   src/studio/Gallery.cpp
   src/studio/Studio.cpp
+  src/studio/WebWorker.cpp
 )
 
 target_compile_features(genalgo PRIVATE cxx_std_20)

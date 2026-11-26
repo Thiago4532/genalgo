@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1b1e1a">
+  <title>Genalgo Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div class="brand"><span class="mark" aria-hidden="true"></span><span>Genalgo <small>Studio</small></span></div>
+      <a class="watch-link" href="?view" target="_blank" rel="noopener">Watch view <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <main class="workspace">
+    <section class="work" aria-label="Artwork">
+      <div class="work-header">
+        <div class="work-title">
+          <h1 id="title">Untitled</h1>
+        </div>
+        <div class="work-actions">
+          <div id="connection" class="connection" role="status">Connecting</div>
+          <button id="play" class="play interactive" type="button" disabled>
+            <span class="play-icon" aria-hidden="true"></span><span id="play-text">Pause</span>
+          </button>
+        </div>
+      </div>
+      <div class="viewport">
+        <canvas id="art" aria-label="Animated triangle drawing"></canvas>
+        <div id="empty" class="canvas-message" hidden>Import an image to begin</div>
+      </div>
+      <footer class="work-footer">
+        <span id="layers"></span>
+        <span id="notice" role="status"></span>
+      </footer>
+    </section>
+    <aside aria-label="Studio controls">
+      <section class="panel gallery-panel">
+        <div class="section-header">
+          <h2>Gallery</h2>
+          <button id="import" class="quiet-button interactive" type="button" disabled><span aria-hidden="true">+</span> Import</button>
+          <input id="files" type="file" accept="image/*,.tga" multiple hidden>
+        </div>
+        <div id="gallery" class="gallery"></div>
+      </section>
+      <section class="panel controls interactive">
+        <div class="section-header"><h2>Controls</h2></div>
+        <div class="segmented" role="group" aria-label="Playback">
+          <button id="live" type="button" aria-pressed="true" disabled>Live</button>
+          <button id="sequence" type="button" aria-pressed="false" disabled>Sequence</button>
+        </div>
+        <div class="slider">
+          <div><label for="triangles">Triangles</label><output for="triangles" id="triangles-value">100</output></div>
+          <input id="triangles" type="range" min="1" max="1000" value="100" disabled>
+        </div>
+        <div class="slider">
+          <div><label for="motion">Motion speed</label><output for="motion" id="motion-value">55%</output></div>
+          <input id="motion" type="range" min="0" max="100" value="55" disabled>
+        </div>
+        <div class="slider">
+          <div><label for="search">Search speed</label><output for="search" id="search-value">Unlimited</output></div>
+          <input id="search" type="range" min="0" max="100" value="100" disabled>
+        </div>
+        <div class="slider">
+          <div><label for="opacity">Min opacity</label><output for="opacity" id="opacity-value">20%</output></div>
+          <input id="opacity" type="range" min="0" max="100" value="20" disabled>
+        </div>
+        <label class="switch-row">Full image <input id="full" type="checkbox" role="switch" disabled></label>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

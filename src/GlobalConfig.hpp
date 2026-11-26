@@ -83,6 +83,7 @@ struct GlobalConfig {
 
     // Renderer parameters
     bool studio;
+    bool studioWorker;
     const char* studioInput;
     bool renderDisabled;
     i32 renderScale;

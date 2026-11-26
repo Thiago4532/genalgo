@@ -1,0 +1,196 @@
+import { drawingCanvas } from './canvas.js';
+
+const element = (id) => document.getElementById(id);
+const render = drawingCanvas(element('art'));
+const readOnly = new URLSearchParams(location.search).has('view');
+document.documentElement.classList.toggle('spectator', readOnly);
+if (readOnly) document.querySelector('.watch-link').hidden = true;
+
+const ranges = ['triangles', 'motion', 'search', 'opacity'];
+const actions = ['play', 'live', 'sequence', 'full', ...ranges];
+const pending = new Map();
+let socket, state;
+let connected = false;
+let unavailable = false;
+let uploads = 0;
+
+function send(name, value) {
+  if (connected && !readOnly)
+    socket.send(JSON.stringify({ name, value }));
+}
+
+function imageName(name) {
+  return name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+}
+
+function updateGallery() {
+  const gallery = element('gallery');
+  const images = state?.images ?? [];
+  if (gallery.childElementCount !== images.length) {
+    gallery.replaceChildren(...images.map(({ name }, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'thumbnail';
+      button.title = name;
+      const image = new Image();
+      image.src = `/image/${index}`;
+      image.alt = '';
+      image.loading = 'lazy';
+      const label = document.createElement('span');
+      label.textContent = imageName(name);
+      button.append(image, label);
+      button.addEventListener('click', () => send('select', index));
+      return button;
+    }));
+  }
+  Array.from(gallery.children).forEach((button, index) => {
+    button.disabled = readOnly || !connected || unavailable;
+    button.setAttribute('aria-pressed', String(index === state?.active));
+  });
+}
+
+function drawRange(name, value) {
+  const input = element(name);
+  input.value = value;
+  const fill = 100 * (input.value - input.min) / (input.max - input.min);
+  input.style.setProperty('--fill', `${fill}%`);
+  const text = name === 'triangles' ? String(value) :
+    name === 'search' && value === 100 ? 'Unlimited' : `${value}%`;
+  element(`${name}-value`).textContent = text;
+}
+
+function sliderSetting(name, value) {
+  if (name !== 'search') return value;
+  return value === 100 ? 0 : Math.round(2 ** (value / 10));
+}
+
+function syncRanges() {
+  if (!state) return;
+  element('triangles').max = state.maxTriangles;
+  for (const name of ranges) {
+    const draft = pending.get(name);
+    if (draft && draft.value === state[name] && !draft.timer) pending.delete(name);
+    if (pending.has(name)) continue;
+    const value = name === 'search' ? (state.search === 0 ? 100 : Math.round(Math.log2(state.search) * 10)) : state[name];
+    drawRange(name, value);
+  }
+}
+
+function sync() {
+  updateGallery();
+  const active = state?.images[state.active];
+  const canControl = connected && !unavailable && !readOnly;
+  element('import').disabled = !canControl;
+  for (const name of actions)
+    element(name).disabled = !canControl || !active;
+  element('title').textContent = active ? imageName(active.name) : 'Untitled';
+  element('empty').hidden = !connected || !!active;
+  const connection = element('connection');
+  connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused);
+  connection.textContent = !connected ? 'Connecting' : unavailable || state?.status === 'failed' ? 'Search unavailable' :
+    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : active ? 'Searching' : 'Ready';
+  if (!state) return;
+  element('layers').textContent = active ? `${state.count} / ${state.triangles} triangles` : '';
+  if (!uploads) element('notice').textContent = state.notice;
+  element('full').checked = Boolean(state.full);
+  element('live').setAttribute('aria-pressed', String(!state.sequence));
+  element('sequence').setAttribute('aria-pressed', String(Boolean(state.sequence)));
+  element('play').toggleAttribute('data-paused', Boolean(state.paused));
+  element('play-text').textContent = state.paused ? 'Resume' : 'Pause';
+  syncRanges();
+}
+
+function connect() {
+  const url = new URL('/studio', location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  if (readOnly) url.searchParams.set('view', '');
+  socket = new WebSocket(url);
+  socket.binaryType = 'arraybuffer';
+  socket.addEventListener('open', () => {
+    connected = true;
+    unavailable = false;
+    sync();
+  });
+  socket.addEventListener('close', () => {
+    connected = false;
+    sync();
+    setTimeout(connect, 800);
+  });
+  socket.addEventListener('message', ({ data }) => {
+    if (typeof data !== 'string') {
+      render(data);
+      return;
+    }
+    const message = JSON.parse(data);
+    if (message.type === 'state') {
+      state = message;
+      sync();
+    } else if (message.type === 'style') {
+      document.querySelector('link[rel="stylesheet"]').href = `/style.css?t=${Date.now()}`;
+    } else if (message.type === 'reload') {
+      location.reload();
+    } else if (message.type === 'unavailable') {
+      unavailable = true;
+      sync();
+    }
+  });
+}
+
+function sendRange(name, draft) {
+  clearTimeout(draft.timer);
+  draft.timer = null;
+  clearTimeout(draft.expire);
+  send(name, draft.value);
+  draft.expire = setTimeout(() => {
+    if (pending.get(name) === draft) pending.delete(name);
+    syncRanges();
+  }, 800);
+}
+
+for (const name of ranges) {
+  const input = element(name);
+  input.addEventListener('input', () => {
+    const value = input.valueAsNumber;
+    drawRange(name, value);
+    const draft = pending.get(name) ?? {};
+    draft.value = sliderSetting(name, value);
+    pending.set(name, draft);
+    if (!draft.timer) draft.timer = setTimeout(() => sendRange(name, draft), 80);
+  });
+  input.addEventListener('change', () => {
+    if (pending.has(name)) sendRange(name, pending.get(name));
+  });
+}
+
+element('play').addEventListener('click', () => send('pause', state.paused ? 0 : 1));
+element('live').addEventListener('click', () => send('sequence', 0));
+element('sequence').addEventListener('click', () => send('sequence', 1));
+element('full').addEventListener('change', (event) => send('full', Number(event.target.checked)));
+document.addEventListener('keydown', (event) => {
+  if (event.code === 'Space' && (event.target === document.body || event.target === element('art')) &&
+      !element('play').disabled && !event.repeat) {
+    event.preventDefault();
+    send('pause', state.paused ? 0 : 1);
+  }
+});
+element('import').addEventListener('click', () => element('files').click());
+element('files').addEventListener('change', async (event) => {
+  const files = Array.from(event.target.files);
+  event.target.value = '';
+  if (!files.length) return;
+  uploads++;
+  element('notice').textContent = 'Uploading images…';
+  try {
+    for (const file of files) {
+      const response = await fetch(`/upload?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+      if (!response.ok) throw new Error(await response.text());
+    }
+    element('notice').textContent = '';
+  } catch (error) {
+    element('notice').textContent = error.message;
+  } finally {
+    uploads--;
+  }
+});
+
+connect();
