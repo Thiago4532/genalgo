@@ -7,15 +7,23 @@ namespace genalgo::studio {
 
 f32 motionFrequency(f32 slider);
 
+struct CanvasVertex {
+    Point<f32> position;
+    std::array<f32, 4> rgba;
+};
+
 class Animation {
 public:
     explicit Animation(std::size_t limit) : limit(limit) {}
 
+    std::size_t capacity() const { return limit; }
+    void setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize);
     void aim(Drawing const& best);
     void advance(f32 seconds, f32 frequency);
     bool finishIfSettled(f32 pixelSize);
     void hold();
     void capture(Drawing& visible) const;
+    void captureVertices(std::vector<CanvasVertex>& vertices) const;
 
 private:
     struct Track {
@@ -28,11 +36,25 @@ private:
         bool leaving = false;
     };
 
+    struct Pixel {
+        Point<f32> position, velocity;
+        f32 size, lifetime;
+    };
+
+    struct DissolvingLayer {
+        Pose pose;
+        f32 depth;
+        f32 age = 0;
+        std::vector<Pixel> pixels;
+    };
+
     void admitLayers();
+    void evaporate(Track const& track, ImageFrame canvas, f32 pixelSize, std::size_t budget);
 
     std::size_t limit;
     std::vector<Track> tracks;
     std::vector<Track> waiting;
+    std::vector<DissolvingLayer> dissolving;
 };
 
 } // namespace genalgo::studio

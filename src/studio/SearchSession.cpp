@@ -3,12 +3,14 @@
 #include "BufferedSearch.hpp"
 #include "FitnessEngine.hpp"
 #include "GlobalConfig.hpp"
+#include "LayerFit.hpp"
 #include "globalRNG.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -43,6 +45,26 @@ Individual makeSeed(Drawing const& visible, ImageFrame frame, Image const& image
     return result;
 }
 
+Individual fitBudget(Individual drawing, Image const& image, i32 limit) {
+    if (drawing.size() <= limit)
+        return drawing;
+
+    auto deltas = layerRemovalDeltas(image, drawing);
+    std::vector<i32> order(drawing.size());
+    std::iota(order.begin(), order.end(), 0);
+    // Keep the layers with the greatest estimated contribution, in their original paint order.
+    auto firstKept = order.end() - limit;
+    std::nth_element(order.begin(), firstKept, order.end(), [&](i32 a, i32 b) {
+        return deltas[a] == deltas[b] ? a < b : deltas[a] < deltas[b];
+    });
+    std::sort(firstKept, order.end());
+    Individual reduced;
+    reduced.reserve(limit);
+    for (auto kept = firstKept; kept != order.end(); ++kept)
+        reduced.push_back(drawing[*kept]);
+    return reduced;
+}
+
 Drawing present(Individual const& best, Image const& image) {
     Drawing drawing;
     drawing.reserve(best.size());
@@ -66,33 +88,30 @@ struct Run {
     Individual best;
     BufferedState state;
     BufferedSearch search;
-    std::unique_ptr<FitnessEngine> engine;
     i64 round = 0;
     unsigned stepsInBatch = 0;
     bool changed = false;
     Clock::time_point lastUpdate{};
 
-    Run(Drawing const& visible, ImageFrame frame, u32& nextId, EngineFactory makeEngine)
-        : best(makeSeed(visible, frame, globalCfg.targetImage, nextId)),
-          state(BufferedSearch::start(best, globalCfg.maxTriangles, true, /*refineFirst=*/true)),
+    Run(Individual seed, i32 limit, u32& nextId, FitnessEngine& engine)
+        : best(std::move(seed)),
+          state(BufferedSearch::start(best, limit, true, /*refineFirst=*/true)),
           search(globalCfg.targetImage, state, globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch),
-                 globalCfg.maxTriangles, globalCfg.pruneCost.value_or(0) != 0,
-                 SearchMode::greedyAdaptiveCached, &nextId),
-          engine(makeEngine()) {
+                 limit, globalCfg.pruneCost.value_or(0) != 0, SearchMode::greedyAdaptiveCached, &nextId) {
         // Score the visible seed against the new target before accepting an improvement.
         std::vector<Individual> candidates{best};
-        engine->evaluateTiled(candidates);
+        engine.evaluateTiled(candidates);
         best = std::move(candidates.front());
     }
 
     bool canStep() const { return round == 0 || best.getWeightedFitness() != 0; }
 
-    void step() {
+    void step(FitnessEngine& engine) {
         auto previous = best.getWeightedFitness();
         auto count = best.size();
         ++round;
         if (previous != 0)
-            search.step(best, *engine, round);
+            search.step(best, engine, round);
         // Publish the evaluated seed even if it already matches the new target.
         changed |= round == 1 || previous != best.getWeightedFitness() || count != best.size();
     }
@@ -111,11 +130,12 @@ SearchSession::~SearchSession() {
     worker.join();
 }
 
-void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect) {
+void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
+                         i32 triangleLimit, bool limitChanged) {
     {
         std::lock_guard lock(mutex);
         requested = revision;
-        pending = Target{revision, std::move(image), std::move(visible), canvasAspect};
+        pending = Target{revision, std::move(image), std::move(visible), canvasAspect, triangleLimit, limitChanged};
         latest.reset();
     }
     wake.notify_one();
@@ -133,12 +153,12 @@ void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, unsigned batch
 
 std::optional<SearchSession::Update> SearchSession::takeUpdate(bool animationFinished) {
     std::unique_lock lock(mutex);
-    if (!latest || (stepsPerUpdate && !latest->failed && (paused || !animationFinished)))
+    if (!latest || (stepsPerUpdate && !latest->failed && !latest->limitChanged && (paused || !animationFinished)))
         return {};
     auto result = std::exchange(latest, std::nullopt);
-    bool buffered = stepsPerUpdate != 0;
+    bool wakeSearch = stepsPerUpdate || result->limitChanged;
     lock.unlock();
-    if (buffered)
+    if (wakeSearch)
         wake.notify_one();
     return result;
 }
@@ -148,6 +168,8 @@ void SearchSession::work(EngineFactory createEngine) {
     constexpr auto publishPeriod = 20ms;
     constexpr auto never = Clock::time_point::max();
     std::unique_ptr<Run> run;
+    std::unique_ptr<FitnessEngine> engine;
+    std::filesystem::path loadedImage;
     u32 nextId = 1;
     u64 revision = 0;
     Clock::time_point lastRound{};
@@ -167,7 +189,7 @@ void SearchSession::work(EngineFactory createEngine) {
                     const bool buffered = stepsPerUpdate != 0;
                     auto nextUpdate = never;
                     auto nextRound = never;
-                    if (run && (!buffered || !latest)) {
+                    if (run && (!latest || (!buffered && !latest->limitChanged))) {
                         if (buffered) {
                             if (run->stepsInBatch >= stepsPerUpdate || (!run->canStep() && run->changed))
                                 nextUpdate = now;
@@ -211,22 +233,44 @@ void SearchSession::work(EngineFactory createEngine) {
                     std::lock_guard lock(mutex);
                     return stop || requested != revision;
                 };
-                Image image;
-                auto loaded = image.load(next->image.string(), cancelled);
+                if (next->image != loadedImage) {
+                    Image image;
+                    auto loaded = image.load(next->image.string(), cancelled);
+                    if (cancelled())
+                        continue;
+                    if (!loaded)
+                        throw std::runtime_error("Could not open " + next->image.string());
+                    engine.reset();
+                    globalCfg.targetImage.swap(image);
+                    loadedImage = next->image;
+                } else if (!next->limitChanged) {
+                    engine.reset();
+                }
+
+                auto const& image = globalCfg.targetImage;
+                auto aspect = imageAspect();
+                auto frame = ImageFrame::fit(next->canvasAspect, aspect);
+                auto seed = fitBudget(makeSeed(next->visible, frame, image, nextId), image, next->triangleLimit);
                 if (cancelled())
                     continue;
-                if (!loaded)
-                    throw std::runtime_error("Could not open " + next->image.string());
-                globalCfg.targetImage.swap(image);
-                auto frame = ImageFrame::fit(next->canvasAspect, imageAspect());
-                run = std::make_unique<Run>(next->visible, frame, nextId, createEngine);
+                if (!engine)
+                    engine = createEngine();
+                run = std::make_unique<Run>(std::move(seed), next->triangleLimit, nextId, *engine);
                 lastRound = {};
+                if (next->limitChanged) {
+                    auto resized = present(run->best, image);
+                    std::lock_guard lock(mutex);
+                    if (revision == requested)
+                        latest = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,
+                                        .limitChanged = true};
+                }
             } else {
-                run->step();
+                run->step(*engine);
             }
         } catch (std::exception const& error) {
             std::cerr << "genalgo: " << error.what() << '\n';
             run.reset();
+            engine.reset();
             std::lock_guard lock(mutex);
             if (revision == requested)
                 latest = Update{.revision = revision, .best = std::nullopt, .failed = true};

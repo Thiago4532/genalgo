@@ -36,6 +36,8 @@ const sf::Color errorTone(252, 187, 156);
 
 constexpr unsigned minWidth = 760, minHeight = 520;
 constexpr unsigned defaultSteps = 32;
+constexpr i32 defaultTriangleSliderMax = 1000;
+static_assert(defaultTriangleSliderMax <= GlobalConfig::maxSupportedTriangles);
 constexpr std::size_t maxStepDigits = std::numeric_limits<unsigned>::digits10 + 1;
 constexpr f32 gap = 10;
 
@@ -43,7 +45,7 @@ struct Layout {
     f32 width, height;
     f32 side;
     Rect canvas, gallery, import, emptyImport, play, liveMode, bufferedMode, stepInput;
-    Rect full, search, unlimited, motion;
+    Rect full, search, unlimited, motion, triangles;
 
     explicit Layout(sf::Vector2u size) : width(size.x), height(size.y), side(std::clamp(width * .245f, 214.f, 316.f)) {
         f32 main = width - side;
@@ -55,7 +57,7 @@ struct Layout {
         stepInput = {liveMode.left - 94, play.top, 82, play.height};
         import = {main + 18, 63, side - 36, 38};
         emptyImport = {canvas.left + (canvas.width - 168) / 2, canvas.top + (canvas.height - 42) / 2, 168, 42};
-        gallery = {main + 18, 120, side - 40, height - 137};
+        gallery = {main + 18, 120, side - 40, height - 213};
 
         f32 controls = height - 83;
         f32 sliderWidth = std::min(232.f, (main - 2 * edge - 183) / 2);
@@ -63,6 +65,7 @@ struct Layout {
         unlimited = {search.left + search.width - 78, controls - 2, 78, 24};
         motion = {edge + sliderWidth + 26, controls, sliderWidth, 62};
         full = {main - edge - 128, controls + 15, 128, 38};
+        triangles = {main + 18, controls, side - 36, 62};
     }
 
     f32 cardWidth() const { return (gallery.width - gap) / 2; }
@@ -142,17 +145,19 @@ public:
     int loop();
 
 private:
-    enum class Slider { none, search, motion };
+    enum class Slider { none, search, motion, triangles };
 
     void pump(Layout const& layout);
     void click(Layout const& layout, XY mouse);
     void dragSlider(Layout const& layout, f32 x);
+    void finishDrag();
+    void setTriangleLimit(i32 value);
     void finishStepEdit(bool apply);
     void setPace();
     void import();
     void collect();
     void select(std::size_t index);
-    void placeDrawing();
+    void placeDrawing(bool limitChanged = false);
     void notify(sf::String message);
 
     void paint(Layout const& layout);
@@ -173,7 +178,7 @@ private:
     FilePicker picker;
     SearchSession session;
     Animation animation;
-    Drawing frame;
+    std::vector<CanvasVertex> frame;
     sf::VertexArray mesh{sf::Triangles};
     std::vector<Card> cards;
     std::optional<std::filesystem::path> initial;
@@ -181,10 +186,13 @@ private:
     std::optional<Drawing> targetDrawing;
     u64 revision = 0;
     unsigned steps = defaultSteps;
+    const i32 triangleSliderMax = std::max(defaultTriangleSliderMax, globalCfg.maxTriangles);
+    i32 triangleLimit = globalCfg.maxTriangles, triangleSliderValue = triangleLimit;
     f32 targetAspect = 0, viewAspect = 1, scroll = 0;
     f32 searchSpeed = .56f, motionSpeed = .55f;
     bool fullImage = false, unlimited = true, paused = false, failed = false;
     bool buffered = false, animationFinished = true, editingSteps = false;
+    bool triangleSliderFocused = false;
     std::string stepDraft;
     Slider dragging = Slider::none;
     sf::String notification;
@@ -255,10 +263,12 @@ void Window::pump(Layout const& layout) {
         }
         case sf::Event::LostFocus:
             finishStepEdit(true);
-            dragging = Slider::none;
+            finishDrag();
+            triangleSliderFocused = false;
             break;
         case sf::Event::MouseButtonReleased:
-            dragging = Slider::none;
+            if (event.mouseButton.button == sf::Mouse::Left)
+                finishDrag();
             break;
         case sf::Event::MouseButtonPressed:
             if (event.mouseButton.button == sf::Mouse::Left)
@@ -270,7 +280,7 @@ void Window::pump(Layout const& layout) {
             break;
         case sf::Event::MouseWheelScrolled:
             if (event.mouseWheelScroll.wheel == sf::Mouse::VerticalWheel &&
-                event.mouseWheelScroll.x >= layout.width - layout.side)
+                layout.gallery.contains(f32(event.mouseWheelScroll.x), f32(event.mouseWheelScroll.y)))
                 scroll = std::clamp(scroll - event.mouseWheelScroll.delta * 68, 0.f, layout.maxScroll(cards.size()));
             break;
         case sf::Event::TextEntered:
@@ -288,6 +298,10 @@ void Window::pump(Layout const& layout) {
                     stepDraft.clear();
                 break;
             }
+            if (triangleSliderFocused && (event.key.code == sf::Keyboard::Left || event.key.code == sf::Keyboard::Right)) {
+                setTriangleLimit(triangleSliderValue + (event.key.code == sf::Keyboard::Left ? -1 : 1));
+                break;
+            }
             if (event.key.code == sf::Keyboard::O && event.key.control)
                 import();
             if (event.key.code == sf::Keyboard::Space && active) {
@@ -302,6 +316,13 @@ void Window::pump(Layout const& layout) {
 }
 
 void Window::click(Layout const& layout, XY mouse) {
+    triangleSliderFocused = active && layout.triangles.contains(mouse);
+    if (triangleSliderFocused) {
+        finishStepEdit(true);
+        dragging = Slider::triangles;
+        dragSlider(layout, mouse.x);
+        return;
+    }
     if (active && buffered && layout.stepInput.contains(mouse)) {
         if (!editingSteps)
             stepDraft.clear();
@@ -342,14 +363,29 @@ void Window::click(Layout const& layout, XY mouse) {
 }
 
 void Window::dragSlider(Layout const& layout, f32 x) {
-    auto rect = dragging == Slider::search ? layout.search : layout.motion;
+    auto rect = dragging == Slider::triangles ? layout.triangles : dragging == Slider::search ? layout.search : layout.motion;
     auto value = std::clamp((x - rect.left) / rect.width, 0.f, 1.f);
-    if (dragging == Slider::search) {
+    if (dragging == Slider::triangles) {
+        triangleSliderValue = 1 + i32(std::lround(value * (triangleSliderMax - 1)));
+    } else if (dragging == Slider::search) {
         searchSpeed = value;
         unlimited = false;
         setPace();
     } else {
         motionSpeed = value;
+    }
+}
+
+void Window::finishDrag() {
+    if (std::exchange(dragging, Slider::none) == Slider::triangles)
+        setTriangleLimit(triangleSliderValue);
+}
+
+void Window::setTriangleLimit(i32 value) {
+    triangleSliderValue = std::clamp(value, 1, triangleSliderMax);
+    if (triangleLimit != triangleSliderValue && active) {
+        triangleLimit = triangleSliderValue;
+        select(*active);
     }
 }
 
@@ -408,7 +444,7 @@ void Window::collect() {
         } else if (update->best) {
             targetAspect = update->aspect;
             targetDrawing = std::move(update->best);
-            placeDrawing();
+            placeDrawing(update->limitChanged);
         }
     }
 }
@@ -428,10 +464,12 @@ void Window::select(std::size_t index) {
     auto area = artworkArea(layout);
     viewAspect = area.width / area.height;
     auto const& card = cards[index];
-    session.open(++revision, fullImage ? card.image.original : card.image.preview, std::move(visible), viewAspect);
+    bool limitChanged = animation.capacity() != std::size_t(triangleLimit);
+    session.open(++revision, fullImage ? card.image.original : card.image.preview, std::move(visible), viewAspect,
+                 triangleLimit, limitChanged);
 }
 
-void Window::placeDrawing() {
+void Window::placeDrawing(bool limitChanged) {
     if (!targetDrawing)
         return;
     auto placement = ImageFrame::fit(viewAspect, targetAspect);
@@ -439,7 +477,12 @@ void Window::placeDrawing() {
     for (auto& pose : placed)
         for (auto& vertex : pose.vertices)
             vertex = placement.toScene(vertex);
-    animation.aim(placed);
+    if (limitChanged) {
+        Layout layout(window.getSize());
+        animation.setLimit(triangleLimit, placed, canvasFrame(layout), 1.f / artworkArea(layout).height);
+    } else {
+        animation.aim(placed);
+    }
     animationFinished = false;
 }
 
@@ -530,15 +573,13 @@ void Window::paintCanvas(Layout const& layout) {
     auto canvas = canvasFrame(layout);
     auto previous = window.getView();
     window.setView(viewport(layout.canvas, {-canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height}));
-    animation.capture(frame);
-    mesh.resize(frame.size() * 3);
+    animation.captureVertices(frame);
+    mesh.resize(frame.size());
     auto byte = [](f32 value) { return sf::Uint8(std::lround(255 * std::clamp(value, 0.f, 1.f))); };
-    std::size_t i = 0;
-    for (auto const& pose : frame) {
-        auto const& c = pose.rgba;
+    for (std::size_t i = 0; i < frame.size(); ++i) {
+        auto const& [p, c] = frame[i];
         auto color = sf::Color(byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3]));
-        for (auto p : pose.vertices)
-            mesh[i++] = sf::Vertex({p.x, p.y}, color);
+        mesh[i] = sf::Vertex({p.x, p.y}, color);
     }
     window.draw(mesh);
     window.setView(previous);
@@ -637,6 +678,10 @@ void Window::paintControls(Layout const& layout) {
     };
     slider(layout.search, "Search speed", unlimited ? 1.f : searchSpeed, !unlimited);
     slider(layout.motion, "Motion speed", motionSpeed, true);
+    slider(layout.triangles, "Triangles", f32(triangleSliderValue - 1) / (triangleSliderMax - 1), true);
+    auto r = layout.triangles;
+    centered(std::to_string(triangleSliderValue), {r.left + r.width - 46, r.top, 46, 25}, 13,
+             triangleSliderFocused ? accent : text, true);
     rounded(layout.unlimited, 6, unlimited ? accent : layout.unlimited.contains(mouse) ? hovered : button);
     centered("Unlimited", layout.unlimited, 11, unlimited ? accentText : muted, true);
 

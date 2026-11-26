@@ -137,8 +137,8 @@ f64 LayerFit::errorDelta(Triangle const& triangle) const {
     return sum(triangle).errorDelta(triangle.color);
 }
 
-std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> target,
-                                   std::span<Vec3f const> canvas, Individual const& drawing) {
+template <typename Residual>
+static std::vector<f64> removalDeltas(Image const& image, Individual const& drawing, Residual residualAt) {
     constexpr i32 tileSide = 8;
     constexpr i32 tilePixels = tileSide * tileSide;
     i32 width = image.getWidth();
@@ -220,7 +220,7 @@ std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> t
                             continue;
                         i32 src = imageRow + x + col * stride;
                         auto old = below[p];
-                        auto residual = canvas[src] - target[src];
+                        auto residual = residualAt(src, prefix[p]);
                         f64 dx = visible * (layer.alpha * old.x - layer.premultiplied.x);
                         f64 dy = visible * (layer.alpha * old.y - layer.premultiplied.y);
                         f64 dz = visible * (layer.alpha * old.z - layer.premultiplied.z);
@@ -234,6 +234,19 @@ std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> t
         }
     }
     return deltas;
+}
+
+std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> target,
+                                   std::span<Vec3f const> canvas, Individual const& drawing) {
+    return removalDeltas(image, drawing, [&](i32 pixel, Vec3f) { return canvas[pixel] - target[pixel]; });
+}
+
+std::vector<f64> layerRemovalDeltas(Image const& image, Individual const& drawing) {
+    return removalDeltas(image, drawing, [&](i32 pixel, Vec3f current) {
+        auto target = image.getData() + 4 * pixel;
+        auto alpha = target[3] / 255.f;
+        return current - Vec3f(target[0] * alpha, target[1] * alpha, target[2] * alpha);
+    });
 }
 
 GA_NAMESPACE_END

@@ -206,6 +206,41 @@ bool completionWaitsForColorAndLeavingLayers() {
     return animation.finishIfSettled(pixelSize) && capture(animation).at(0).id == replacement.id;
 }
 
+bool loweringLimitEvaporatesRemovedLayers() {
+    constexpr f32 pixelSize = 1.f / 800;
+    constexpr ImageFrame canvas{1.8f, 1.f};
+    Animation animation(2);
+    auto kept = triangle(1, .1f);
+    auto removed = triangle(2, .53f);
+    removed.rgba = {.15f, .5f, .3f, .9f};
+    animation.aim({kept, removed});
+    settle(animation);
+
+    animation.setLimit(1, {kept}, canvas, pixelSize);
+    auto visible = capture(animation);
+    if (animation.capacity() != 1 || visible.size() != 1 || visible.front().id != kept.id)
+        return false;
+
+    std::vector<CanvasVertex> mesh;
+    animation.captureVertices(mesh);
+    if (mesh.size() != 6 || mesh.back().rgba != removed.rgba)
+        return false;
+    animation.advance(.24f, 15);
+    animation.captureVertices(mesh);
+    if (mesh.size() < 9 || (mesh.size() - 3) % 6 != 0 || mesh.back().rgba[3] >= removed.rgba[3] ||
+        animation.finishIfSettled(pixelSize))
+        return false;
+
+    animation.hold();
+    animation.advance(.8f, 15);
+    animation.captureVertices(mesh);
+    if (mesh.size() != 3 || !animation.finishIfSettled(pixelSize))
+        return false;
+    animation.setLimit(2, {kept, removed}, canvas, pixelSize);
+    settle(animation);
+    return capture(animation).size() == 2;
+}
+
 } // namespace
 
 int main() {
@@ -235,6 +270,10 @@ int main() {
     }
     if (!completionWaitsForColorAndLeavingLayers()) {
         std::cerr << "A buffered transition finished while a visible layer was still changing\n";
+        return 1;
+    }
+    if (!loweringLimitEvaporatesRemovedLayers()) {
+        std::cerr << "Lowering the triangle limit did not dissolve the removed layers into fading pixels\n";
         return 1;
     }
 }

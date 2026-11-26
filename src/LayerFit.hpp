@@ -35,6 +35,7 @@ private:
 
 std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> target,
                                     std::span<Vec3f const> canvas, Individual const& drawing);
+std::vector<f64> layerRemovalDeltas(Image const& image, Individual const& drawing);
 
 GA_NAMESPACE_END
 

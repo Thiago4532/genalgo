@@ -17,12 +17,14 @@ public:
         std::optional<Drawing> best; // Vertices relative to the target image.
         f32 aspect = 0;
         bool failed = false;
+        bool limitChanged = false;
     };
 
     explicit SearchSession(EngineFactory createEngine);
     ~SearchSession();
 
-    void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect);
+    void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
+              i32 triangleLimit, bool limitChanged = false);
     // A zero batch size publishes live updates. A positive size buffers one batch ahead.
     void pace(bool pause, unsigned maxRoundsPerSecond, unsigned stepsPerUpdate);
     std::optional<Update> takeUpdate(bool animationFinished);
@@ -33,6 +35,8 @@ private:
         std::filesystem::path image;
         Drawing visible;
         f32 canvasAspect;
+        i32 triangleLimit;
+        bool limitChanged;
     };
 
     void work(EngineFactory createEngine);

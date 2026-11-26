@@ -3,12 +3,17 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
+#include <random>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace genalgo::studio {
 namespace {
 
 constexpr f32 visibleAlpha = .5f / 255.f;
+constexpr f32 dissolveLifetime = 1.f;
+constexpr std::size_t maxPixels = 12'000;
 
 f32 squaredDistance(Point<f32> a, Point<f32> b) {
     auto d = a - b;
@@ -32,10 +37,12 @@ Shape describe(Pose const& pose) {
     return {middle, radius};
 }
 
-f32 orientation(Pose const& pose) {
-    auto a = pose.vertices[1] - pose.vertices[0];
-    auto b = pose.vertices[2] - pose.vertices[0];
+f32 cross(Point<f32> a, Point<f32> b) {
     return a.x * b.y - a.y * b.x;
+}
+
+f32 orientation(Pose const& pose) {
+    return cross(pose.vertices[1] - pose.vertices[0], pose.vertices[2] - pose.vertices[0]);
 }
 
 struct Alignment {
@@ -79,6 +86,72 @@ f32 motionFrequency(f32 slider) {
     constexpr f32 slow = .65f;
     constexpr f32 fast = 38.5f;
     return slow * std::pow(fast / slow, slider);
+}
+
+void Animation::setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize) {
+    if (newLimit < limit) {
+        std::unordered_set<u32> kept;
+        for (auto const& pose : best)
+            kept.insert(pose.id);
+        auto removed = [&](Track const& track) { return !kept.contains(track.shown.id); };
+        auto count = std::ranges::count_if(tracks, removed);
+        if (count) {
+            auto inFlight = std::accumulate(dissolving.begin(), dissolving.end(), std::size_t(0),
+                [](std::size_t total, DissolvingLayer const& layer) { return total + layer.pixels.size(); });
+            auto budget = std::min<std::size_t>(800, (maxPixels - inFlight) / count);
+            for (auto const& track : tracks)
+                if (removed(track) && track.shown.rgba[3] >= visibleAlpha && canvas.overlaps(track.shown))
+                    evaporate(track, canvas, pixelSize, budget);
+            std::erase_if(tracks, removed);
+            std::stable_sort(dissolving.begin(), dissolving.end(), [](auto const& a, auto const& b) {
+                return a.depth < b.depth;
+            });
+        }
+    }
+    limit = newLimit;
+    aim(best);
+}
+
+void Animation::evaporate(Track const& track, ImageFrame canvas, f32 pixelSize, std::size_t budget) {
+    auto const& pose = track.shown;
+    DissolvingLayer layer{pose, track.depth};
+    auto const& [a, b, c] = pose.vertices;
+    f32 left = std::max(-canvas.width / 2, std::min({a.x, b.x, c.x}));
+    f32 right = std::min(canvas.width / 2, std::max({a.x, b.x, c.x}));
+    f32 top = std::max(-canvas.height / 2, std::min({a.y, b.y, c.y}));
+    f32 bottom = std::min(canvas.height / 2, std::max({a.y, b.y, c.y}));
+    auto winding = orientation(pose);
+    if (budget && winding != 0 && left < right && top < bottom) {
+        auto grid = std::max(4.f * pixelSize, std::sqrt((right - left) * (bottom - top) / budget));
+        auto columns = std::clamp<int>((right - left) / grid, 1, budget);
+        auto rows = std::clamp<int>((bottom - top) / grid, 1, budget / columns);
+        auto dx = (right - left) / columns;
+        auto dy = (bottom - top) / rows;
+        auto size = std::clamp(.85f * std::min(dx, dy), 1.25f * pixelSize, 9.f * pixelSize);
+        auto middle = center(pose);
+        std::minstd_rand random(pose.id);
+        std::uniform_real_distribution<f32> jitter(-1.f, 1.f);
+        auto spawn = [&](Point<f32> p) {
+            auto outward = p - middle;
+            Point velocity{outward.x * .31f + .055f * jitter(random),
+                           outward.y * .21f - .075f + .045f * jitter(random)};
+            layer.pixels.push_back({p, velocity, size * (.85f + .15f * jitter(random)),
+                                    .8f + .19f * jitter(random)});
+        };
+
+        for (int y = 0; y < rows; ++y) {
+            for (int x = 0; x < columns; ++x) {
+                Point p{left + (x + .5f + .22f * jitter(random)) * dx,
+                        top + (y + .5f + .22f * jitter(random)) * dy};
+                if (cross(b - a, p - a) * winding >= 0 && cross(c - b, p - b) * winding >= 0 &&
+                    cross(a - c, p - c) * winding >= 0)
+                    spawn(p);
+            }
+        }
+        if (layer.pixels.empty() && middle.x >= left && middle.x <= right && middle.y >= top && middle.y <= bottom)
+            spawn(middle);
+    }
+    dissolving.push_back(std::move(layer));
 }
 
 void Animation::aim(Drawing const& best) {
@@ -185,12 +258,17 @@ void Animation::aim(Drawing const& best) {
 }
 
 void Animation::admitLayers() {
+    if (tracks.size() >= limit)
+        return;
     auto take = std::min(limit - tracks.size(), waiting.size());
     tracks.insert(tracks.end(), waiting.begin(), waiting.begin() + take);
     waiting.erase(waiting.begin(), waiting.begin() + take);
 }
 
 void Animation::advance(f32 seconds, f32 frequency) {
+    for (auto& layer : dissolving)
+        layer.age += seconds;
+    std::erase_if(dissolving, [](DissolvingLayer const& layer) { return layer.age >= dissolveLifetime; });
     auto decay = std::exp(-frequency * seconds);
     constexpr f32 colorDurationScale = 2.5f;
     auto colorFrequency = frequency / colorDurationScale;
@@ -222,7 +300,7 @@ void Animation::advance(f32 seconds, f32 frequency) {
 }
 
 bool Animation::finishIfSettled(f32 pixelSize) {
-    if (!waiting.empty())
+    if (!waiting.empty() || !dissolving.empty())
         return false;
     const auto within = [](f32 shown, f32 velocity, f32 goal, f32 tolerance) {
         return std::abs(shown - goal) <= tolerance && std::abs(velocity) <= tolerance * 60;
@@ -270,6 +348,49 @@ void Animation::capture(Drawing& visible) const {
     for (auto const& track : tracks)
         if (track.shown.rgba[3] >= visibleAlpha)
             visible.push_back(track.shown);
+}
+
+void Animation::captureVertices(std::vector<CanvasVertex>& vertices) const {
+    vertices.clear();
+    auto appendTriangle = [&](Pose const& pose, f32 opacity) {
+        auto color = pose.rgba;
+        color[3] *= opacity;
+        if (color[3] >= visibleAlpha)
+            for (auto p : pose.vertices)
+                vertices.push_back({p, color});
+    };
+    auto appendPixels = [&](DissolvingLayer const& layer) {
+        auto blend = std::min(1.f, layer.age / .14f);
+        blend *= blend * (3 - 2 * blend);
+        appendTriangle(layer.pose, 1 - blend);
+        for (auto const& pixel : layer.pixels) {
+            auto t = layer.age / pixel.lifetime;
+            if (t >= 1)
+                continue;
+            auto color = layer.pose.rgba;
+            color[3] *= blend * (1 - t) * (1 - t);
+            if (color[3] < visibleAlpha)
+                continue;
+            auto p = pixel.position + pixel.velocity * layer.age;
+            p.y -= .04f * layer.age * layer.age;
+            auto half = pixel.size * (.5f - .21f * t);
+            Point a{p.x - half, p.y - half}, b{p.x + half, p.y - half};
+            Point c{p.x + half, p.y + half}, d{p.x - half, p.y + half};
+            for (auto corner : {a, b, c, a, c, d})
+                vertices.push_back({corner, color});
+        }
+    };
+
+    auto track = tracks.begin();
+    for (auto const& layer : dissolving) {
+        while (track != tracks.end() && track->depth < layer.depth) {
+            appendTriangle(track->shown, 1);
+            ++track;
+        }
+        appendPixels(layer);
+    }
+    for (; track != tracks.end(); ++track)
+        appendTriangle(track->shown, 1);
 }
 
 } // namespace genalgo::studio

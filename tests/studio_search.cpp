@@ -92,7 +92,7 @@ void exercise(std::filesystem::path const& image) {
 
     SearchSession session(makeEngine);
     session.pace(false, 0, 3);
-    session.open(1, image, {}, 1.4f);
+    session.open(1, image, {}, 1.4f, 100);
     expectStoppedAfter(3);
     require(!session.takeUpdate(false), "Buffered update interrupted the animation");
     require(receive(session, 1, true).best.has_value(), "First batch did not carry the evaluated drawing");
@@ -106,7 +106,7 @@ void exercise(std::filesystem::path const& image) {
 
     session.pace(true, 0, 2);
     Pose visible{{Point{-.2f, -.3f}, Point{.2f, -.25f}, Point{-.15f, .25f}}, {.8f, .2f, .1f, .8f}, 41};
-    session.open(2, image, {visible}, 1.4f);
+    session.open(2, image, {visible}, 1.4f, 100);
     {
         std::unique_lock lock(probe.mutex);
         require(probe.updated.wait_for(lock, 4s, [] { return probe.seeds.size() == 2; }),
@@ -120,6 +120,21 @@ void exercise(std::filesystem::path const& image) {
     auto live = receive(session, 2, false);
     require(live.best && live.best->size() == 1 && live.best->front().id == visible.id,
             "Live mode did not publish the new target during an animation");
+
+    session.pace(true, 0, 2);
+    auto other = visible;
+    other.id = 42;
+    other.rgba[0] = .1f;
+    session.open(3, image, {visible, other}, 1.4f, 1, true);
+    auto reduced = receive(session, 3, false);
+    require(reduced.limitChanged && reduced.best && reduced.best->size() == 1,
+            "Lowering the budget did not publish a reduced drawing while paused");
+    session.open(4, image, {visible}, 1.4f, 140, true);
+    auto raised = receive(session, 4, false);
+    require(raised.limitChanged && raised.best && raised.best->size() == 1 && raised.best->front().id == visible.id,
+            "Raising the budget lost the current drawing");
+    std::lock_guard lock(probe.mutex);
+    require(probe.seeds.size() == 2, "Changing the budget rebuilt the engine for the same image");
 }
 
 } // namespace
