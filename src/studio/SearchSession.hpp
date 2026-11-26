@@ -4,6 +4,7 @@
 #include "Studio.hpp"
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -47,11 +48,13 @@ private:
     };
 
     void work(EngineFactory createEngine);
+    void queueUpdate(Update update);
 
     std::mutex mutex;
     std::condition_variable wake;
     std::optional<Target> pending;
-    std::optional<Update> latest;
+    std::optional<Update> urgent;
+    std::deque<Update> updates;
     u64 requested = 0;
     bool stop = false;
     bool paused = false;

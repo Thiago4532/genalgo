@@ -1,6 +1,7 @@
 #include "FitnessEngine.hpp"
 #include "GlobalConfig.hpp"
 #include "studio/SearchSession.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -22,11 +23,14 @@ struct Probe {
     std::mutex mutex;
     std::condition_variable updated;
     unsigned rounds = 0;
+    bool complete = false;
     std::vector<std::vector<Triangle>> seeds;
 } probe;
 
 class RecordingEngine final : public FitnessEngine {
 public:
+    explicit RecordingEngine(i32 solutionSize = 0) : solutionSize(solutionSize) {}
+
     const char* getEngineName() const noexcept override { return "RecordingEngine"; }
 
     bool prepareLayerAdditions(std::size_t, u8) override {
@@ -38,11 +42,20 @@ public:
 
 private:
     bool firstEvaluation = true;
+    i32 solutionSize;
 
     void evaluate_impl(std::vector<Individual>& drawings) override {
-        // A flat fitness lets the second batch exercise the no-improvement path.
-        for (auto& drawing : drawings)
-            drawing.setFitness(100);
+        bool complete = false;
+        for (auto& drawing : drawings) {
+            auto score = solutionSize ? std::max(0, solutionSize - drawing.size()) : 100;
+            drawing.setFitness(score);
+            complete |= score == 0;
+        }
+        if (complete) {
+            std::lock_guard lock(probe.mutex);
+            probe.complete = true;
+            probe.updated.notify_all();
+        }
     }
 
     void evaluateTilesImpl(std::vector<Individual>& drawings, TileBatch const*) override {
@@ -60,23 +73,18 @@ private:
 };
 
 std::unique_ptr<FitnessEngine> makeEngine() { return std::make_unique<RecordingEngine>(); }
+constexpr i32 solutionSize = 48;
+std::unique_ptr<FitnessEngine> makeGrowingEngine() { return std::make_unique<RecordingEngine>(solutionSize); }
 
 void require(bool condition, char const* message) {
     if (!condition)
         throw std::runtime_error(message);
 }
 
-void expectStoppedAfter(unsigned rounds) {
-    std::unique_lock lock(probe.mutex);
-    require(probe.updated.wait_for(lock, 4s, [&] { return probe.rounds >= rounds; }), "Search never filled the buffer");
-    require(probe.rounds == rounds && !probe.updated.wait_for(lock, 80ms, [&] { return probe.rounds != rounds; }),
-            "Search ran past a full buffer");
-}
-
 void expectContinuedThrough(unsigned rounds) {
     std::unique_lock lock(probe.mutex);
     require(probe.updated.wait_for(lock, 4s, [&] { return probe.rounds >= rounds; }),
-            "Search stopped even though there was no new pose to play");
+            "Search stopped while playback was waiting");
 }
 
 SearchSession::Update receive(SearchSession& session, u64 revision, bool animationFinished) {
@@ -100,13 +108,13 @@ void exercise(std::filesystem::path const& image) {
     SearchSession session(makeEngine);
     session.pace(false, 0, true);
     session.open(1, image, {}, 1.4f, {100});
-    expectStoppedAfter(1);
+    expectContinuedThrough(8);
     require(!session.takeUpdate(false), "The next pose interrupted the current motion");
     session.pace(true, 0, true);
     require(!session.takeUpdate(true), "A paused session consumed the next pose");
     session.pace(false, 0, true);
     require(receive(session, 1, true).best.has_value(), "The sequence did not receive its first drawing");
-    expectContinuedThrough(8);
+    expectContinuedThrough(16);
     require(!session.takeUpdate(true), "An unchanged drawing occupied the sequence buffer");
 
     session.pace(true, 0, true);
@@ -115,7 +123,7 @@ void exercise(std::filesystem::path const& image) {
     {
         std::unique_lock lock(probe.mutex);
         require(probe.updated.wait_for(lock, 4s, [] { return probe.seeds.size() == 2; }),
-                "A full buffer blocked switching to the new target");
+                "Switching to the new target did not start a search");
         auto const& seed = probe.seeds.back();
         require(seed.size() == 1 && seed.front().layerId == visible.id && seed.front().color.r == 204 &&
                     seed.front().a.x < seed.front().b.x && seed.front().a.y < seed.front().c.y,
@@ -147,6 +155,43 @@ void exercise(std::filesystem::path const& image) {
     require(probe.seeds.size() == 2, "Changing the drawing limits rebuilt the engine for the same image");
 }
 
+void exerciseLookahead(std::filesystem::path const& image) {
+    globalCfg.greedyBatch = 4;
+    probe.rounds = 0;
+    probe.complete = false;
+    SearchSession session(makeGrowingEngine);
+    session.pace(false, 32, true);
+    session.open(1, image, {}, 1.4f, {100});
+    unsigned previousRounds;
+    {
+        std::unique_lock lock(probe.mutex);
+        require(probe.updated.wait_for(lock, 6s, [] { return probe.complete; }),
+                "The search stopped before it could find the final drawing behind the queue");
+        previousRounds = probe.rounds;
+    }
+    require(!session.takeUpdate(false), "A queued pose interrupted the current motion");
+    auto first = receive(session, 1, true);
+    require(first.best && first.best->size() <= 1, "The queue discarded the pose it was about to play");
+    auto count = first.best->size();
+    unsigned delivered = 1;
+    while (count < solutionSize) {
+        require(delivered < 33, "The queue grew beyond its limit and one in-flight publication");
+        auto update = receive(session, 1, true);
+        require(update.best && update.best->size() > count, "Queued improvements were out of order");
+        count = update.best->size();
+        ++delivered;
+    }
+    require(delivered >= 24, "The sequence kept too few poses to play ahead");
+
+    session.open(2, image, {}, 1.4f, {100});
+    expectContinuedThrough(previousRounds + 8);
+    Pose visible{{Point{-.2f, -.3f}, Point{.2f, -.25f}, Point{-.15f, .25f}}, {.8f, .2f, .1f, .8f}, 420};
+    session.open(3, image, {visible}, 1.4f, {100});
+    auto next = receive(session, 3, true);
+    require(next.best && std::ranges::find(*next.best, visible.id, &Pose::id) != next.best->end(),
+            "Switching targets did not seed the new sequence from the visible drawing");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -154,6 +199,7 @@ int main(int argc, char** argv) {
         return 1;
     try {
         exercise(argv[1]);
+        exerciseLookahead(argv[1]);
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -185,7 +185,8 @@ void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visi
         std::lock_guard lock(mutex);
         requested = revision;
         pending = Target{revision, std::move(image), std::move(visible), canvasAspect, limits, reconfigured};
-        latest.reset();
+        urgent.reset();
+        updates.clear();
     }
     wake.notify_one();
 }
@@ -196,6 +197,8 @@ void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, bool useSequen
         paused = pause;
         speed = maxRoundsPerSecond;
         sequence = useSequence;
+        while (!sequence && updates.size() > 1)
+            updates.pop_front();
     }
     wake.notify_one();
 }
@@ -205,16 +208,33 @@ void SearchSession::setLayerReuse(bool reuse) {
 }
 
 std::optional<SearchSession::Update> SearchSession::takeUpdate(bool readyForNext) {
-    std::unique_lock lock(mutex);
-    if (!latest || (sequence && !latest->failed && !latest->reconfigured &&
-                    (paused || (!readyForNext && !latest->appearanceOnly))))
+    std::lock_guard lock(mutex);
+    if (urgent)
+        return std::exchange(urgent, std::nullopt);
+    if (updates.empty() || (sequence && (paused || (!readyForNext && !updates.front().appearanceOnly))))
         return {};
-    auto result = std::exchange(latest, std::nullopt);
-    bool wakeSearch = sequence || result->reconfigured;
-    lock.unlock();
-    if (wakeSearch)
-        wake.notify_one();
+    auto result = std::move(updates.front());
+    updates.pop_front();
     return result;
+}
+
+void SearchSession::queueUpdate(Update update) {
+    constexpr std::size_t sequenceLookahead = 32;
+    if (!sequence) {
+        updates.clear();
+    } else if (!updates.empty()) {
+        if (update.appearanceOnly || updates.back().appearanceOnly) {
+            // Keep color updates with the pose they belong to.
+            update.appearanceOnly = update.appearanceOnly && updates.back().appearanceOnly;
+            updates.back() = std::move(update);
+            return;
+        }
+        if (updates.size() == sequenceLookahead) {
+            // Preserve the next pose and keep recent improvements as the search runs ahead.
+            updates.erase(updates.begin() + 1);
+        }
+    }
+    updates.push_back(std::move(update));
 }
 
 void SearchSession::work(EngineFactory createEngine) {
@@ -243,7 +263,7 @@ void SearchSession::work(EngineFactory createEngine) {
                     const auto now = Clock::now();
                     auto nextUpdate = never;
                     auto nextRound = never;
-                    if (run && (!latest || (!sequence && !latest->reconfigured))) {
+                    if (run) {
                         if (run->changed)
                             nextUpdate = paused || !run->canStep() ? now :
                                 std::max(run->lastUpdate, run->lastCheck) + publishPeriod;
@@ -262,8 +282,8 @@ void SearchSession::work(EngineFactory createEngine) {
                             run->waypoint = best;
                         else if (!sequence)
                             run->waypoint.reset();
-                        latest = Update{.revision = revision, .best = std::move(best), .aspect = imageAspect(),
-                                        .appearanceOnly = appearanceOnly};
+                        queueUpdate(Update{.revision = revision, .best = std::move(best), .aspect = imageAspect(),
+                                           .appearanceOnly = appearanceOnly});
                         run->lastUpdate = now;
                         run->changed = false;
                         continue;
@@ -318,7 +338,7 @@ void SearchSession::work(EngineFactory createEngine) {
                     run->lastUpdate = Clock::now();
                     std::lock_guard lock(mutex);
                     if (revision == requested)
-                        latest = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,
+                        urgent = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,
                                         .reconfigured = true};
                 }
             } else {
@@ -329,8 +349,10 @@ void SearchSession::work(EngineFactory createEngine) {
             run.reset();
             engine.reset();
             std::lock_guard lock(mutex);
-            if (revision == requested)
-                latest = Update{.revision = revision, .best = std::nullopt, .failed = true};
+            if (revision == requested) {
+                updates.clear();
+                urgent = Update{.revision = revision, .best = std::nullopt, .failed = true};
+            }
         }
     }
 }
