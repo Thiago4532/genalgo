@@ -75,6 +75,18 @@ void spring(f32& value, f32& velocity, f32 goal, f32 seconds, f32 frequency, f32
 
 } // namespace
 
+f32 motionFrequency(f32 slider) {
+    constexpr f32 slow = .65f;
+    constexpr f32 fast = 38.5f;
+    return slow * std::pow(fast / slow, slider);
+}
+
+void Animation::setFrame(ImageFrame frame) {
+    if (shownFrame.empty())
+        shownFrame = frame;
+    goalFrame = frame;
+}
+
 void Animation::aim(Drawing const& best) {
     std::unordered_map<u32, std::size_t> identities;
     for (std::size_t i = 0; i < tracks.size(); ++i)
@@ -186,16 +198,25 @@ void Animation::admitLayers() {
 
 void Animation::advance(f32 seconds, f32 frequency) {
     auto decay = std::exp(-frequency * seconds);
+    // A departing layer frees its slot even while the surviving layers move slowly.
+    auto exitFrequency = std::max(3.5f, frequency);
+    auto exitDecay = std::exp(-exitFrequency * seconds);
     auto move = [=](f32& value, f32& velocity, f32 goal) {
         spring(value, velocity, goal, seconds, frequency, decay);
     };
+    move(shownFrame.width, frameVelocity.width, goalFrame.width);
+    move(shownFrame.height, frameVelocity.height, goalFrame.height);
     for (auto& track : tracks) {
         for (std::size_t i = 0; i < track.shown.vertices.size(); ++i) {
             move(track.shown.vertices[i].x, track.velocity.vertices[i].x, track.goal.vertices[i].x);
             move(track.shown.vertices[i].y, track.velocity.vertices[i].y, track.goal.vertices[i].y);
         }
-        for (std::size_t i = 0; i < track.shown.rgba.size(); ++i)
+        for (std::size_t i = 0; i < 3; ++i)
             move(track.shown.rgba[i], track.velocity.rgba[i], track.goal.rgba[i]);
+        if (track.leaving)
+            spring(track.shown.rgba[3], track.velocity.rgba[3], 0, seconds, exitFrequency, exitDecay);
+        else
+            move(track.shown.rgba[3], track.velocity.rgba[3], track.goal.rgba[3]);
         move(track.depth, track.depthVelocity, track.goalDepth);
     }
     std::erase_if(tracks, [](Track const& track) { return track.leaving && track.shown.rgba[3] < visibleAlpha; });
@@ -207,6 +228,8 @@ void Animation::advance(f32 seconds, f32 frequency) {
 
 void Animation::hold() {
     waiting.clear();
+    goalFrame = shownFrame;
+    frameVelocity = {};
     std::erase_if(tracks, [](Track const& track) { return track.shown.rgba[3] < visibleAlpha; });
     for (auto& track : tracks) {
         track.goal = track.shown;

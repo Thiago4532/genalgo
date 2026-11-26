@@ -14,7 +14,7 @@ class SearchSession {
 public:
     struct Update {
         u64 revision;
-        std::optional<Drawing> best;
+        std::optional<Drawing> best; // Vertices relative to the target image.
         f32 aspect = 0;
         bool failed = false;
     };
@@ -22,7 +22,7 @@ public:
     explicit SearchSession(EngineFactory createEngine);
     ~SearchSession();
 
-    void open(u64 revision, std::filesystem::path image, Drawing visible);
+    void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect);
     void pace(bool pause, unsigned maxRoundsPerSecond);
     std::optional<Update> takeUpdate();
 
@@ -31,6 +31,7 @@ private:
         u64 revision;
         std::filesystem::path image;
         Drawing visible;
+        f32 canvasAspect;
     };
 
     void work(EngineFactory createEngine);

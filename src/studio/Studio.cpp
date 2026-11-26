@@ -72,6 +72,10 @@ Rect inset(Rect r, f32 amount) {
     return {r.left + amount, r.top + amount, r.width - 2 * amount, r.height - 2 * amount};
 }
 
+Rect artworkArea(Layout const& layout) {
+    return inset(layout.canvas, 23);
+}
+
 Rect fit(Rect rect, f32 aspect) {
     auto width = std::min(rect.width, rect.height * aspect);
     auto height = width / aspect;
@@ -134,6 +138,7 @@ private:
     void import();
     void collect();
     void select(std::size_t index);
+    void placeDrawing();
     void notify(sf::String message);
 
     void paint(Layout const& layout);
@@ -159,8 +164,9 @@ private:
     std::vector<Card> cards;
     std::optional<std::filesystem::path> initial;
     std::optional<std::size_t> active;
+    std::optional<Drawing> targetDrawing;
     u64 revision = 0;
-    f32 targetAspect = 1, aspect = 0, scroll = 0;
+    f32 targetAspect = 0, viewAspect = 1, scroll = 0;
     f32 searchSpeed = .56f, motionSpeed = .55f;
     bool fullImage = false, unlimited = true, paused = false, failed = false;
     Slider dragging = Slider::none;
@@ -199,12 +205,17 @@ int Window::loop() {
         pump(Layout(window.getSize()));
         if (!window.isOpen())
             break;
+        Layout layout(window.getSize());
+        auto area = artworkArea(layout);
+        auto aspect = area.width / area.height;
+        if (viewAspect != aspect) {
+            viewAspect = aspect;
+            placeDrawing();
+        }
         collect();
         auto dt = std::min(.05f, tick.restart().asSeconds());
-        animation.advance(dt, 3.5f * std::pow(11.f, motionSpeed));
-        if (aspect > 0)
-            aspect += (targetAspect - aspect) * (1 - std::exp(-10.f * dt));
-        paint(Layout(window.getSize()));
+        animation.advance(dt, motionFrequency(motionSpeed));
+        paint(layout);
     }
     return 0;
 }
@@ -334,23 +345,45 @@ void Window::collect() {
         if (update->aspect > 0)
             targetAspect = update->aspect;
         if (update->best)
-            animation.aim(*update->best);
+            targetDrawing = std::move(update->best);
+        if (!failed)
+            placeDrawing();
     }
 }
 
 void Window::select(std::size_t index) {
     active = index;
     failed = false;
+    targetDrawing.reset();
+    targetAspect = 0;
     animation.hold();
     Drawing visible;
     animation.capture(visible);
+    auto clip = animation.frame();
+    if (!clip.empty())
+        std::erase_if(visible, [&](Pose const& pose) { return !clip.overlaps(pose); });
+
+    auto area = artworkArea(Layout(window.getSize()));
+    viewAspect = area.width / area.height;
     auto& card = cards[index];
     auto size = card.thumbnail().getSize();
-    if (size.x && size.y)
-        targetAspect = f32(size.x) / size.y;
-    if (!aspect)
-        aspect = targetAspect;
-    session.open(++revision, fullImage ? card.image.original : card.image.preview, std::move(visible));
+    if (clip.empty() && size.x && size.y)
+        animation.setFrame(ImageFrame::fit(viewAspect, f32(size.x) / size.y));
+    session.open(++revision, fullImage ? card.image.original : card.image.preview, std::move(visible), viewAspect);
+}
+
+void Window::placeDrawing() {
+    if (targetAspect <= 0)
+        return;
+    auto placement = ImageFrame::fit(viewAspect, targetAspect);
+    animation.setFrame(placement);
+    if (targetDrawing) {
+        auto placed = *targetDrawing;
+        for (auto& pose : placed)
+            for (auto& vertex : pose.vertices)
+                vertex = placement.toScene(vertex);
+        animation.aim(placed);
+    }
 }
 
 void Window::notify(sf::String message) {
@@ -437,11 +470,22 @@ void Window::paintCanvas(Layout const& layout) {
             importButton(layout.emptyImport);
         return;
     }
-    auto art = fit(inset(layout.canvas, 23), aspect);
+    auto clip = animation.frame();
+    if (clip.empty())
+        return;
+    auto area = artworkArea(layout);
+    auto scale = area.height;
+    XY center{area.left + area.width / 2, area.top + area.height / 2};
+    auto width = std::min(area.width, clip.width * scale);
+    auto height = std::min(area.height, clip.height * scale);
+    Rect art{std::round(center.x - width / 2), std::round(center.y - height / 2),
+             std::max(1.f, std::round(width)), std::max(1.f, std::round(height))};
     block({art.left - 1, art.top - 1, art.width + 2, art.height + 2}, line);
     block(art, sf::Color::Black);
     auto previous = window.getView();
-    window.setView(viewport(art, {0, 0, 1, 1}));
+    // Update the crop without changing the mapping from scene coordinates to pixels.
+    window.setView(viewport(art, {(art.left - center.x) / scale, (art.top - center.y) / scale,
+                                  art.width / scale, art.height / scale}));
     animation.capture(frame);
     mesh.resize(frame.size() * 3);
     auto byte = [](f32 value) { return sf::Uint8(std::lround(255 * std::clamp(value, 0.f, 1.f))); };

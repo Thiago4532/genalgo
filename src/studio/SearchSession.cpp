@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -16,17 +17,23 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-Individual makeSeed(Drawing const& visible, Image const& image, u32& nextId) {
+Individual makeSeed(Drawing const& visible, ImageFrame frame, Image const& image, u32& nextId) {
     Individual result;
     result.reserve(visible.size());
     const auto width = image.getWidth();
     const auto height = image.getHeight();
+    const auto coordinate = [](f32 normalized, i32 extent) {
+        constexpr double limit = std::numeric_limits<i32>::max() / 4;
+        return i32(std::lround(std::clamp(double(normalized) * extent - .5, -limit, limit)));
+    };
     const auto vertex = [&](Point<f32> p) {
-        return Point<i32>{i32(std::lround(double(p.x) * width - .5)),
-                          i32(std::lround(double(p.y) * height - .5))};
+        auto relative = frame.toImage(p);
+        return Point<i32>{coordinate(relative.x, width), coordinate(relative.y, height)};
     };
     const auto byte = [](f32 channel) { return u8(std::lround(std::clamp(channel, 0.f, 1.f) * 255)); };
     for (auto const& pose : visible) {
+        if (!frame.overlaps(pose))
+            continue;
         auto const& v = pose.vertices;
         auto const& c = pose.rgba;
         result.push_back(Triangle{vertex(v[0]), vertex(v[1]), vertex(v[2]),
@@ -64,8 +71,8 @@ struct Run {
     bool changed = false;
     Clock::time_point lastUpdate{};
 
-    Run(Drawing const& visible, u32& nextId, EngineFactory makeEngine)
-        : best(makeSeed(visible, globalCfg.targetImage, nextId)),
+    Run(Drawing const& visible, ImageFrame frame, u32& nextId, EngineFactory makeEngine)
+        : best(makeSeed(visible, frame, globalCfg.targetImage, nextId)),
           state(BufferedSearch::start(best, globalCfg.maxTriangles, true, /*refineFirst=*/true)),
           search(globalCfg.targetImage, state, globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch),
                  globalCfg.maxTriangles, globalCfg.pruneCost.value_or(0) != 0,
@@ -98,11 +105,11 @@ SearchSession::~SearchSession() {
     worker.join();
 }
 
-void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible) {
+void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect) {
     {
         std::lock_guard lock(mutex);
         requested = revision;
-        pending = Target{revision, std::move(image), std::move(visible)};
+        pending = Target{revision, std::move(image), std::move(visible), canvasAspect};
         latest.reset();
     }
     wake.notify_one();
@@ -187,7 +194,8 @@ void SearchSession::work(EngineFactory createEngine) {
                 if (!loaded)
                     throw std::runtime_error("Could not open " + next->image.string());
                 globalCfg.targetImage.swap(image);
-                run = std::make_unique<Run>(next->visible, nextId, createEngine);
+                auto frame = ImageFrame::fit(next->canvasAspect, imageAspect());
+                run = std::make_unique<Run>(next->visible, frame, nextId, createEngine);
                 lastRound = {};
                 publish({revision, std::nullopt, imageAspect()});
             } else if (step) {
