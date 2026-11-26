@@ -181,29 +181,57 @@ bool colorTakesLongerThanGeometry() {
     return std::abs(color - position) < .001f;
 }
 
-bool completionWaitsForColorAndLeavingLayers() {
+bool sequenceHandoffKeepsMotionAndLetsColorFollow() {
     constexpr f32 pixelSize = 1.f / 800;
     Animation animation(1);
     auto start = triangle(1, .1f);
-    auto end = triangle(1, .65f);
-    end.rgba[0] = .15f;
+    auto middle = triangle(1, .65f);
+    middle.rgba[0] = .15f;
     animation.aim({start});
     settle(animation);
-    animation.aim({end});
-    animation.advance(1.f, 15);
-    if (animation.finishIfSettled(pixelSize))
+
+    animation.aim({middle});
+    animation.advance(.1f, 15);
+    if (animation.readyForNext(pixelSize))
+        return false;
+    middle.rgba[0] = .2f;
+    animation.aim({middle}, /*restartMotion=*/false);
+    animation.advance(.09f, 15);
+    if (!animation.readyForNext(pixelSize))
         return false;
 
-    animation.advance(.5f, 15);
-    if (!animation.finishIfSettled(pixelSize) || !samePose(end, capture(animation).at(0)))
+    auto before = capture(animation).at(0);
+    if (before.vertices[0].x >= middle.vertices[0].x - .05f || before.rgba[0] <= middle.rgba[0] + .1f)
+        return false;
+    auto next = triangle(1, .85f);
+    animation.aim({next});
+    if (!samePose(before, capture(animation).at(0)))
+        return false;
+    animation.advance(.001f, 15);
+    auto after = capture(animation).at(0);
+    if (after.vertices[0].x - before.vertices[0].x <= .0004f)
         return false;
 
-    auto replacement = triangle(2, .1f, .8f);
-    animation.aim({replacement});
-    if (animation.finishIfSettled(pixelSize))
-        return false;
+    auto appearance = next;
+    appearance.rgba[0] = .15f;
     settle(animation);
-    return animation.finishIfSettled(pixelSize) && capture(animation).at(0).id == replacement.id;
+    animation.aim({appearance});
+    return animation.readyForNext(pixelSize);
+}
+
+bool sequenceMakesTimeForIncomingGeometry() {
+    constexpr f32 frequency = 15;
+    constexpr f32 pixelSize = 1.f / 800;
+    Animation animation(1);
+    animation.aim({triangle(1, .1f, .05f)});
+    settle(animation);
+    animation.aim({triangle(2, .8f, .82f)});
+    animation.advance(3.f / frequency, frequency, true);
+    if (animation.readyForNext(pixelSize))
+        return false;
+    animation.advance(1.f / frequency, frequency, true);
+    auto visible = capture(animation);
+    return visible.size() == 1 && visible.front().id == 2 && animation.readyForNext(pixelSize);
 }
 
 bool loweringLimitEvaporatesRemovedLayers() {
@@ -227,14 +255,13 @@ bool loweringLimitEvaporatesRemovedLayers() {
         return false;
     animation.advance(.24f, 15);
     animation.captureVertices(mesh);
-    if (mesh.size() < 9 || (mesh.size() - 3) % 6 != 0 || mesh.back().rgba[3] >= removed.rgba[3] ||
-        animation.finishIfSettled(pixelSize))
+    if (mesh.size() < 9 || (mesh.size() - 3) % 6 != 0 || mesh.back().rgba[3] >= removed.rgba[3])
         return false;
 
     animation.hold();
     animation.advance(.8f, 15);
     animation.captureVertices(mesh);
-    if (mesh.size() != 3 || !animation.finishIfSettled(pixelSize))
+    if (mesh.size() != 3 || !animation.readyForNext(pixelSize))
         return false;
     animation.setLimit(2, {kept, removed}, canvas, pixelSize);
     settle(animation);
@@ -268,8 +295,12 @@ int main() {
         std::cerr << "Color did not take 2.5 times as long as geometry while opacity kept pace\n";
         return 1;
     }
-    if (!completionWaitsForColorAndLeavingLayers()) {
-        std::cerr << "A buffered transition finished while a visible layer was still changing\n";
+    if (!sequenceHandoffKeepsMotionAndLetsColorFollow()) {
+        std::cerr << "Sequence did not hand off a moving triangle or delayed its path for color\n";
+        return 1;
+    }
+    if (!sequenceMakesTimeForIncomingGeometry()) {
+        std::cerr << "Sequence skipped motion when a replacement layer needed space\n";
         return 1;
     }
     if (!loweringLimitEvaporatesRemovedLayers()) {

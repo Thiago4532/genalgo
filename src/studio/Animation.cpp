@@ -12,6 +12,8 @@ namespace genalgo::studio {
 namespace {
 
 constexpr f32 visibleAlpha = .5f / 255.f;
+// From rest, a critically damped spring has travelled about 74% at this phase.
+constexpr f32 sequenceHandoff = 2.65f;
 constexpr f32 dissolveLifetime = 1.f;
 constexpr std::size_t maxPixels = 12'000;
 
@@ -154,7 +156,9 @@ void Animation::evaporate(Track const& track, ImageFrame canvas, f32 pixelSize, 
     dissolving.push_back(std::move(layer));
 }
 
-void Animation::aim(Drawing const& best) {
+void Animation::aim(Drawing const& best, bool restartMotion) {
+    if (restartMotion)
+        motionPhase = 0;
     std::unordered_map<u32, std::size_t> identities;
     for (std::size_t i = 0; i < tracks.size(); ++i)
         if (tracks[i].shown.id)
@@ -265,7 +269,8 @@ void Animation::admitLayers() {
     waiting.erase(waiting.begin(), waiting.begin() + take);
 }
 
-void Animation::advance(f32 seconds, f32 frequency) {
+void Animation::advance(f32 seconds, f32 frequency, bool sequence) {
+    motionPhase = std::min(sequenceHandoff, motionPhase + frequency * seconds);
     for (auto& layer : dissolving)
         layer.age += seconds;
     std::erase_if(dissolving, [](DissolvingLayer const& layer) { return layer.age >= dissolveLifetime; });
@@ -274,7 +279,7 @@ void Animation::advance(f32 seconds, f32 frequency) {
     auto colorFrequency = frequency / colorDurationScale;
     auto colorDecay = std::exp(-colorFrequency * seconds);
     // A departing layer frees its slot even while the surviving layers move slowly.
-    auto exitFrequency = std::max(3.5f, frequency);
+    auto exitFrequency = std::max(3.5f, sequence ? frequency * 3.5f : frequency);
     auto exitDecay = std::exp(-exitFrequency * seconds);
     auto move = [=](f32& value, f32& velocity, f32 goal) {
         spring(value, velocity, goal, seconds, frequency, decay);
@@ -293,45 +298,32 @@ void Animation::advance(f32 seconds, f32 frequency) {
         move(track.depth, track.depthVelocity, track.goalDepth);
     }
     std::erase_if(tracks, [](Track const& track) { return track.leaving && track.shown.rgba[3] < visibleAlpha; });
+    auto waitingBefore = waiting.size();
     admitLayers();
+    if (waiting.size() < waitingBefore)
+        motionPhase = std::min(motionPhase, sequenceHandoff - .8f);
     auto below = [](Track const& a, Track const& b) { return a.depth < b.depth; };
     if (!std::is_sorted(tracks.begin(), tracks.end(), below))
         std::stable_sort(tracks.begin(), tracks.end(), below);
 }
 
-bool Animation::finishIfSettled(f32 pixelSize) {
-    if (!waiting.empty() || !dissolving.empty())
+bool Animation::readyForNext(f32 pixelSize) const {
+    if (!waiting.empty())
         return false;
-    const auto within = [](f32 shown, f32 velocity, f32 goal, f32 tolerance) {
-        return std::abs(shown - goal) <= tolerance && std::abs(velocity) <= tolerance * 60;
-    };
-    const auto vertexTolerance = pixelSize * .35f;
-    for (auto const& track : tracks) {
-        if (track.leaving || !within(track.depth, track.depthVelocity, track.goalDepth, .01f))
-            return false;
-        for (std::size_t i = 0; i < track.shown.vertices.size(); ++i) {
-            auto current = track.shown.vertices[i];
-            auto velocity = track.velocity.vertices[i];
-            auto target = track.goal.vertices[i];
-            if (!within(current.x, velocity.x, target.x, vertexTolerance) ||
-                !within(current.y, velocity.y, target.y, vertexTolerance))
+    if (motionPhase >= sequenceHandoff)
+        return true;
+    return std::ranges::all_of(tracks, [&](Track const& track) {
+        if (track.leaving)
+            return true;
+        for (std::size_t i = 0; i < track.shown.vertices.size(); ++i)
+            if (squaredDistance(track.shown.vertices[i], track.goal.vertices[i]) > pixelSize * pixelSize)
                 return false;
-        }
-        for (std::size_t i = 0; i < track.shown.rgba.size(); ++i)
-            if (!within(track.shown.rgba[i], track.velocity.rgba[i], track.goal.rgba[i], visibleAlpha))
-                return false;
-    }
-    for (auto& track : tracks) {
-        track.shown = track.goal;
-        track.velocity = {};
-        track.depth = track.goalDepth;
-        track.depthVelocity = 0;
-    }
-    std::ranges::sort(tracks, {}, &Track::depth);
-    return true;
+        return true;
+    });
 }
 
 void Animation::hold() {
+    motionPhase = sequenceHandoff;
     waiting.clear();
     std::erase_if(tracks, [](Track const& track) { return track.shown.rgba[3] < visibleAlpha; });
     for (auto& track : tracks) {

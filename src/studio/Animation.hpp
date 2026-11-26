@@ -18,9 +18,9 @@ public:
 
     std::size_t capacity() const { return limit; }
     void setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize);
-    void aim(Drawing const& best);
-    void advance(f32 seconds, f32 frequency);
-    bool finishIfSettled(f32 pixelSize);
+    void aim(Drawing const& best, bool restartMotion = true);
+    void advance(f32 seconds, f32 frequency, bool sequence = false);
+    bool readyForNext(f32 pixelSize) const;
     void hold();
     void capture(Drawing& visible) const;
     void captureVertices(std::vector<CanvasVertex>& vertices) const;
@@ -52,6 +52,7 @@ private:
     void evaporate(Track const& track, ImageFrame canvas, f32 pixelSize, std::size_t budget);
 
     std::size_t limit;
+    f32 motionPhase = 0;
     std::vector<Track> tracks;
     std::vector<Track> waiting;
     std::vector<DissolvingLayer> dissolving;

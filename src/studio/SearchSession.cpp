@@ -12,6 +12,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 namespace genalgo::studio {
@@ -91,21 +92,60 @@ f32 imageAspect() {
     return f32(image.getWidth()) / image.getHeight();
 }
 
+bool geometryChanged(Drawing const& from, Drawing const& to, ImageFrame frame) {
+    constexpr f32 movement = .0035f;
+    constexpr f32 minimumArea = .00001f;
+    auto visible = [&](Pose const& pose) {
+        auto const& [a, b, c] = pose.vertices;
+        auto twiceArea = std::abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+        return .5f * twiceArea * frame.width * frame.height * pose.rgba[3] >= minimumArea;
+    };
+    auto moved = [&](Pose const& a, Pose const& b) {
+        return std::ranges::any_of(a.vertices, [&](auto p) {
+            return std::ranges::none_of(b.vertices, [&](auto q) {
+                auto dx = (p.x - q.x) * frame.width;
+                auto dy = (p.y - q.y) * frame.height;
+                return dx * dx + dy * dy < movement * movement;
+            });
+        });
+    };
+
+    std::unordered_map<u32, Pose const*> previous;
+    previous.reserve(from.size());
+    for (auto const& pose : from)
+        previous.emplace(pose.id, &pose);
+    for (auto const& pose : to) {
+        auto found = previous.find(pose.id);
+        if (found == previous.end()) {
+            if (visible(pose))
+                return true;
+        } else {
+            auto const& old = *found->second;
+            if ((visible(old) || visible(pose)) && (moved(old, pose) || moved(pose, old)))
+                return true;
+            previous.erase(found);
+        }
+    }
+    return std::ranges::any_of(previous, [&](auto const& entry) { return visible(*entry.second); });
+}
+
 struct Run {
     Individual best;
     BufferedState state;
     BufferedSearch search;
+    ImageFrame frame;
+    std::optional<Drawing> waypoint;
     i64 round = 0;
-    unsigned stepsInBatch = 0;
     bool changed = false;
     Clock::time_point lastUpdate{};
+    Clock::time_point lastCheck{};
 
-    Run(Individual seed, SearchSession::DrawingLimits limits, u32& nextId, FitnessEngine& engine)
+    Run(Individual seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId, FitnessEngine& engine)
         : best(std::move(seed)),
           state(BufferedSearch::start(best, limits.triangles, true, /*refineFirst=*/true)),
           search(globalCfg.targetImage, state, globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch),
                  limits.triangles, globalCfg.pruneCost.value_or(0) != 0, SearchMode::greedyAdaptiveCached, &nextId,
-                 limits.minimumOpacity) {
+                 limits.minimumOpacity), frame(frame) {
         // Score the visible seed against the new target before accepting an improvement.
         std::vector<Individual> candidates{best};
         engine.evaluateTiled(candidates);
@@ -120,8 +160,8 @@ struct Run {
         ++round;
         if (previous != 0)
             search.step(best, engine, round);
-        // Publish the evaluated seed even if it already matches the new target.
-        changed |= round == 1 || previous != best.getWeightedFitness() || count != best.size();
+        // Publish a fresh seed even if it already matches, unless reconfiguration sent it.
+        changed |= (round == 1 && !waypoint) || previous != best.getWeightedFitness() || count != best.size();
     }
 };
 
@@ -149,22 +189,23 @@ void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visi
     wake.notify_one();
 }
 
-void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, unsigned batchSize) {
+void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, bool useSequence) {
     {
         std::lock_guard lock(mutex);
         paused = pause;
         speed = maxRoundsPerSecond;
-        stepsPerUpdate = batchSize;
+        sequence = useSequence;
     }
     wake.notify_one();
 }
 
-std::optional<SearchSession::Update> SearchSession::takeUpdate(bool animationFinished) {
+std::optional<SearchSession::Update> SearchSession::takeUpdate(bool readyForNext) {
     std::unique_lock lock(mutex);
-    if (!latest || (stepsPerUpdate && !latest->failed && !latest->reconfigured && (paused || !animationFinished)))
+    if (!latest || (sequence && !latest->failed && !latest->reconfigured &&
+                    (paused || (!readyForNext && !latest->appearanceOnly))))
         return {};
     auto result = std::exchange(latest, std::nullopt);
-    bool wakeSearch = stepsPerUpdate || result->reconfigured;
+    bool wakeSearch = sequence || result->reconfigured;
     lock.unlock();
     if (wakeSearch)
         wake.notify_one();
@@ -174,6 +215,7 @@ std::optional<SearchSession::Update> SearchSession::takeUpdate(bool animationFin
 void SearchSession::work(EngineFactory createEngine) {
     using namespace std::chrono_literals;
     constexpr auto publishPeriod = 20ms;
+    constexpr auto appearanceUpdatePeriod = 150ms;
     constexpr auto never = Clock::time_point::max();
     std::unique_ptr<Run> run;
     std::unique_ptr<FitnessEngine> engine;
@@ -194,30 +236,31 @@ void SearchSession::work(EngineFactory createEngine) {
                     next = std::exchange(pending, std::nullopt);
                 } else {
                     const auto now = Clock::now();
-                    const bool buffered = stepsPerUpdate != 0;
                     auto nextUpdate = never;
                     auto nextRound = never;
-                    if (run && (!latest || (!buffered && !latest->reconfigured))) {
-                        if (buffered) {
-                            if (run->stepsInBatch >= stepsPerUpdate || (!run->canStep() && run->changed))
-                                nextUpdate = now;
-                        } else {
-                            run->stepsInBatch = 0;
-                            if (run->changed)
-                                nextUpdate = paused ? now : run->lastUpdate + publishPeriod;
-                        }
+                    if (run && (!latest || (!sequence && !latest->reconfigured))) {
+                        if (run->changed)
+                            nextUpdate = paused || !run->canStep() ? now :
+                                std::max(run->lastUpdate, run->lastCheck) + publishPeriod;
                         if (!paused && run->canStep())
                             nextRound = speed ? lastRound + 1'000'000'000ns / speed : now;
                     }
                     if (now >= nextUpdate) {
-                        // Even a batch with no improvement occupies the buffer until playback catches up.
-                        std::optional<Drawing> best;
-                        if (run->changed)
-                            best = present(run->best, globalCfg.targetImage);
-                        latest = Update{revision, std::move(best), imageAspect()};
+                        auto best = present(run->best, globalCfg.targetImage);
+                        run->lastCheck = now;
+                        // Fall back to a timed update so changes to color and small details still reach the canvas.
+                        bool appearanceOnly = sequence && run->waypoint &&
+                            !geometryChanged(*run->waypoint, best, run->frame);
+                        if (appearanceOnly && !paused && run->canStep() && now - run->lastUpdate < appearanceUpdatePeriod)
+                            continue;
+                        if (sequence && !appearanceOnly)
+                            run->waypoint = best;
+                        else if (!sequence)
+                            run->waypoint.reset();
+                        latest = Update{.revision = revision, .best = std::move(best), .aspect = imageAspect(),
+                                        .appearanceOnly = appearanceOnly};
                         run->lastUpdate = now;
                         run->changed = false;
-                        run->stepsInBatch = 0;
                         continue;
                     }
                     if (now < nextRound) {
@@ -229,8 +272,6 @@ void SearchSession::work(EngineFactory createEngine) {
                         continue;
                     }
                     lastRound = now;
-                    if (buffered)
-                        ++run->stepsInBatch;
                 }
             }
 
@@ -264,10 +305,12 @@ void SearchSession::work(EngineFactory createEngine) {
                     continue;
                 if (!engine)
                     engine = createEngine();
-                run = std::make_unique<Run>(std::move(seed), next->limits, nextId, *engine);
+                run = std::make_unique<Run>(std::move(seed), frame, next->limits, nextId, *engine);
                 lastRound = {};
                 if (next->reconfigured) {
                     auto resized = present(run->best, image);
+                    run->waypoint = resized;
+                    run->lastUpdate = Clock::now();
                     std::lock_guard lock(mutex);
                     if (revision == requested)
                         latest = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,

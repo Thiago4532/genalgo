@@ -73,6 +73,12 @@ void expectStoppedAfter(unsigned rounds) {
             "Search ran past a full buffer");
 }
 
+void expectContinuedThrough(unsigned rounds) {
+    std::unique_lock lock(probe.mutex);
+    require(probe.updated.wait_for(lock, 4s, [&] { return probe.rounds >= rounds; }),
+            "Search stopped even though there was no new pose to play");
+}
+
 SearchSession::Update receive(SearchSession& session, u64 revision, bool animationFinished) {
     auto deadline = std::chrono::steady_clock::now() + 4s;
     while (std::chrono::steady_clock::now() < deadline) {
@@ -92,20 +98,18 @@ void exercise(std::filesystem::path const& image) {
     globalCfg.loadConstants();
 
     SearchSession session(makeEngine);
-    session.pace(false, 0, 3);
+    session.pace(false, 0, true);
     session.open(1, image, {}, 1.4f, {100});
-    expectStoppedAfter(3);
-    require(!session.takeUpdate(false), "Buffered update interrupted the animation");
-    require(receive(session, 1, true).best.has_value(), "First batch did not carry the evaluated drawing");
+    expectStoppedAfter(1);
+    require(!session.takeUpdate(false), "The next pose interrupted the current motion");
+    session.pace(true, 0, true);
+    require(!session.takeUpdate(true), "A paused session consumed the next pose");
+    session.pace(false, 0, true);
+    require(receive(session, 1, true).best.has_value(), "The sequence did not receive its first drawing");
+    expectContinuedThrough(8);
+    require(!session.takeUpdate(true), "An unchanged drawing occupied the sequence buffer");
 
-    expectStoppedAfter(6);
-    session.pace(true, 0, 2);
-    require(!session.takeUpdate(true), "A paused session consumed the buffered update");
-    session.pace(false, 0, 2);
-    require(!receive(session, 1, true).best, "Unchanged batch tried to animate another drawing");
-    expectStoppedAfter(8);
-
-    session.pace(true, 0, 2);
+    session.pace(true, 0, true);
     Pose visible{{Point{-.2f, -.3f}, Point{.2f, -.25f}, Point{-.15f, .25f}}, {.8f, .2f, .1f, .8f}, 41};
     session.open(2, image, {visible}, 1.4f, {100});
     {
@@ -117,12 +121,12 @@ void exercise(std::filesystem::path const& image) {
                     seed.front().a.x < seed.front().b.x && seed.front().a.y < seed.front().c.y,
                 "The new target did not start from the visible drawing");
     }
-    session.pace(false, 0, 0);
+    session.pace(false, 0, false);
     auto live = receive(session, 2, false);
     require(live.best && live.best->size() == 1 && live.best->front().id == visible.id,
             "Live mode did not publish the new target during an animation");
 
-    session.pace(true, 0, 2);
+    session.pace(true, 0, true);
     auto other = visible;
     other.id = 42;
     other.rgba[0] = .1f;

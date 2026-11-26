@@ -23,6 +23,7 @@ public:
         f32 aspect = 0;
         bool failed = false;
         bool reconfigured = false;
+        bool appearanceOnly = false;
     };
 
     explicit SearchSession(EngineFactory createEngine);
@@ -30,9 +31,8 @@ public:
 
     void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
               DrawingLimits limits, bool reconfigured = false);
-    // A zero batch size publishes live updates. A positive size buffers one batch ahead.
-    void pace(bool pause, unsigned maxRoundsPerSecond, unsigned stepsPerUpdate);
-    std::optional<Update> takeUpdate(bool animationFinished);
+    void pace(bool pause, unsigned maxRoundsPerSecond, bool sequence);
+    std::optional<Update> takeUpdate(bool readyForNext);
 
 private:
     struct Target {
@@ -54,7 +54,7 @@ private:
     bool stop = false;
     bool paused = false;
     unsigned speed = 0;
-    unsigned stepsPerUpdate = 0;
+    bool sequence = false;
     std::thread worker;
 };
 

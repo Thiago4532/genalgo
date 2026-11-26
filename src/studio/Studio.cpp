@@ -8,11 +8,9 @@
 #include "SignalHandler.hpp"
 #include <SFML/Graphics.hpp>
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -35,18 +33,15 @@ const sf::Color accentText(23, 44, 29);
 const sf::Color errorTone(252, 187, 156);
 
 constexpr unsigned minWidth = 760, minHeight = 520;
-constexpr unsigned defaultRoundsPerUpdate = 32;
 constexpr i32 defaultTriangleSliderMax = 1000;
 constexpr i32 defaultOpacityPercent = 20;
 static_assert(defaultTriangleSliderMax <= GlobalConfig::maxSupportedTriangles);
-constexpr std::size_t maxRoundDigits = std::numeric_limits<unsigned>::digits10 + 1;
 constexpr f32 gap = 10;
 
 struct Layout {
     f32 width, height;
     f32 side;
     Rect canvas, gallery, import, emptyImport, play, liveMode, sequenceMode;
-    Rect roundsInput, fewerRounds, moreRounds;
     Rect full, search, unlimited, motion, triangles, opacity;
 
     explicit Layout(sf::Vector2u size) : width(size.x), height(size.y), side(std::clamp(width * .245f, 214.f, 316.f)) {
@@ -56,9 +51,6 @@ struct Layout {
         play = {main - edge - 100, 15, 100, 36};
         liveMode = {play.left - 159, play.top, 59, play.height};
         sequenceMode = {liveMode.left + liveMode.width, play.top, 88, play.height};
-        roundsInput = {liveMode.left - 119, 23, 82, 29};
-        fewerRounds = {roundsInput.left - 25, roundsInput.top, 25, roundsInput.height};
-        moreRounds = {roundsInput.left + roundsInput.width, roundsInput.top, 25, roundsInput.height};
         import = {main + 18, 63, side - 36, 38};
         emptyImport = {canvas.left + (canvas.width - 168) / 2, canvas.top + (canvas.height - 42) / 2, 168, 42};
         gallery = {main + 18, 120, side - 40, height - 275};
@@ -159,13 +151,11 @@ private:
     void finishDrag();
     void setTriangleLimit(i32 value);
     void setMinOpacity(i32 percent);
-    void finishRoundEdit(bool apply);
-    void setRoundsPerUpdate(unsigned value);
     void setPace();
     void import();
-    void collect();
+    void collect(f32 pixelSize);
     void select(std::size_t index, bool freezeDrawing = true);
-    void placeDrawing(bool limitChanged = false);
+    void placeDrawing(bool limitChanged = false, bool restartMotion = true);
     void notify(sf::String message);
 
     void paint(Layout const& layout);
@@ -193,7 +183,6 @@ private:
     std::optional<std::size_t> active;
     std::optional<Drawing> targetDrawing;
     u64 revision = 0;
-    unsigned roundsPerUpdate = defaultRoundsPerUpdate;
     const i32 triangleSliderMax = std::max(defaultTriangleSliderMax, globalCfg.maxTriangles);
     i32 triangleLimit = globalCfg.maxTriangles, triangleSliderValue = triangleLimit;
     i32 opacityPercent = defaultOpacityPercent, opacitySliderValue = opacityPercent;
@@ -201,9 +190,8 @@ private:
     f32 targetAspect = 0, viewAspect = 1, scroll = 0;
     f32 searchSpeed = .56f, motionSpeed = .55f;
     bool fullImage = false, unlimited = true, paused = false, failed = false;
-    bool buffered = false, animationFinished = true, editingRounds = false;
+    bool sequence = false;
     bool triangleSliderFocused = false;
-    std::string roundDraft;
     Slider dragging = Slider::none;
     sf::String notification;
     sf::Clock notificationAge;
@@ -248,13 +236,10 @@ int Window::loop() {
             viewAspect = aspect;
             placeDrawing();
         }
-        collect();
+        collect(1.f / area.height);
         applyDrawingDrag();
         auto dt = std::min(.05f, tick.restart().asSeconds());
-        animation.advance(dt, motionFrequency(motionSpeed));
-        // Paint the completed drawing before collect can take the next one.
-        if (buffered && !animationFinished)
-            animationFinished = animation.finishIfSettled(1.f / area.height);
+        animation.advance(dt, motionFrequency(motionSpeed), sequence);
         paint(layout);
     }
     return 0;
@@ -274,7 +259,6 @@ void Window::pump(Layout const& layout) {
             break;
         }
         case sf::Event::LostFocus:
-            finishRoundEdit(true);
             finishDrag();
             triangleSliderFocused = false;
             break;
@@ -298,21 +282,7 @@ void Window::pump(Layout const& layout) {
                 layout.gallery.contains(f32(event.mouseWheelScroll.x), f32(event.mouseWheelScroll.y)))
                 scroll = std::clamp(scroll - event.mouseWheelScroll.delta * 68, 0.f, layout.maxScroll(cards.size()));
             break;
-        case sf::Event::TextEntered:
-            if (editingRounds && roundDraft.size() < maxRoundDigits &&
-                event.text.unicode >= '0' && event.text.unicode <= '9')
-                roundDraft.push_back(static_cast<char>(event.text.unicode));
-            break;
         case sf::Event::KeyPressed:
-            if (editingRounds) {
-                if (event.key.code == sf::Keyboard::Enter || event.key.code == sf::Keyboard::Escape)
-                    finishRoundEdit(event.key.code == sf::Keyboard::Enter);
-                else if (event.key.code == sf::Keyboard::Backspace && !roundDraft.empty())
-                    roundDraft.pop_back();
-                else if (event.key.code == sf::Keyboard::A && event.key.control)
-                    roundDraft.clear();
-                break;
-            }
             if (triangleSliderFocused && (event.key.code == sf::Keyboard::Left || event.key.code == sf::Keyboard::Right)) {
                 setTriangleLimit(triangleSliderValue + (event.key.code == sf::Keyboard::Left ? -1 : 1));
                 break;
@@ -333,18 +303,10 @@ void Window::pump(Layout const& layout) {
 void Window::click(Layout const& layout, XY mouse) {
     triangleSliderFocused = active && layout.triangles.contains(mouse);
     if (triangleSliderFocused || (active && layout.opacity.contains(mouse))) {
-        finishRoundEdit(true);
         dragging = triangleSliderFocused ? Slider::triangles : Slider::opacity;
         dragSlider(layout, mouse.x);
         return;
     }
-    if (active && buffered && layout.roundsInput.contains(mouse)) {
-        if (!editingRounds)
-            roundDraft.clear();
-        editingRounds = true;
-        return;
-    }
-    finishRoundEdit(true);
     auto importRect = active || !cards.empty() ? layout.import : layout.emptyImport;
     if (importRect.contains(mouse)) {
         import();
@@ -359,13 +321,8 @@ void Window::click(Layout const& layout, XY mouse) {
             paused = !paused;
             setPace();
         } else if (layout.liveMode.contains(mouse) || layout.sequenceMode.contains(mouse)) {
-            buffered = layout.sequenceMode.contains(mouse);
+            sequence = layout.sequenceMode.contains(mouse);
             setPace();
-        } else if (buffered && layout.fewerRounds.contains(mouse) && roundsPerUpdate > 1) {
-            setRoundsPerUpdate(roundsPerUpdate - 1);
-        } else if (buffered && layout.moreRounds.contains(mouse) &&
-                   roundsPerUpdate < std::numeric_limits<unsigned>::max()) {
-            setRoundsPerUpdate(roundsPerUpdate + 1);
         } else if (layout.full.contains(mouse)) {
             fullImage = !fullImage;
             select(*active);
@@ -445,29 +402,9 @@ void Window::setMinOpacity(i32 percent) {
     }
 }
 
-void Window::finishRoundEdit(bool apply) {
-    if (!editingRounds)
-        return;
-    editingRounds = false;
-    if (!apply || roundDraft.empty())
-        return;
-    unsigned value = 0;
-    auto end = roundDraft.data() + roundDraft.size();
-    auto parsed = std::from_chars(roundDraft.data(), end, value);
-    if (parsed.ec == std::errc{} && parsed.ptr == end)
-        setRoundsPerUpdate(std::max(value, 1u));
-}
-
-void Window::setRoundsPerUpdate(unsigned value) {
-    if (roundsPerUpdate != value) {
-        roundsPerUpdate = value;
-        setPace();
-    }
-}
-
 void Window::setPace() {
     auto roundsPerSecond = unlimited ? 0u : unsigned(std::lround(std::exp2(10.f * searchSpeed)));
-    session.pace(paused, roundsPerSecond, buffered ? roundsPerUpdate : 0u);
+    session.pace(paused, roundsPerSecond, sequence);
 }
 
 void Window::import() {
@@ -475,7 +412,7 @@ void Window::import() {
         notify("File picker unavailable");
 }
 
-void Window::collect() {
+void Window::collect(f32 pixelSize) {
     if (auto selected = picker.poll()) {
         if (selected->failed)
             notify("Could not open the file picker");
@@ -498,7 +435,7 @@ void Window::collect() {
                 select(0);
         }
     }
-    if (auto update = session.takeUpdate(animationFinished); update && update->revision == revision) {
+    if (auto update = session.takeUpdate(!sequence || animation.readyForNext(pixelSize)); update && update->revision == revision) {
         failed = update->failed;
         if (failed) {
             notify("Could not start search for this image");
@@ -507,7 +444,8 @@ void Window::collect() {
             targetDrawing = std::move(update->best);
             if (update->reconfigured)
                 appliedOpacityPercent = opacityPercent;
-            placeDrawing(update->reconfigured && animation.capacity() != std::size_t(triangleLimit));
+            placeDrawing(update->reconfigured && animation.capacity() != std::size_t(triangleLimit),
+                         !update->appearanceOnly);
         }
     }
 }
@@ -516,10 +454,8 @@ void Window::select(std::size_t index, bool freezeDrawing) {
     active = index;
     failed = false;
     targetDrawing.reset();
-    if (freezeDrawing) {
+    if (freezeDrawing)
         animation.hold();
-        animationFinished = true;
-    }
     Drawing visible;
     animation.capture(visible);
 
@@ -535,7 +471,7 @@ void Window::select(std::size_t index, bool freezeDrawing) {
                  {triangleLimit, minimumOpacity}, reconfigured);
 }
 
-void Window::placeDrawing(bool limitChanged) {
+void Window::placeDrawing(bool limitChanged, bool restartMotion) {
     if (!targetDrawing)
         return;
     auto placement = ImageFrame::fit(viewAspect, targetAspect);
@@ -547,9 +483,8 @@ void Window::placeDrawing(bool limitChanged) {
         Layout layout(window.getSize());
         animation.setLimit(triangleLimit, placed, canvasFrame(layout), 1.f / artworkArea(layout).height);
     } else {
-        animation.aim(placed);
+        animation.aim(placed, restartMotion);
     }
-    animationFinished = false;
 }
 
 void Window::notify(sf::String message) {
@@ -706,29 +641,8 @@ void Window::paintControls(Layout const& layout) {
             rounded(inset(r, 3), 6, selected ? accent : hovered);
         centered(name, r, 13, selected ? accentText : text, true);
     };
-    drawMode(layout.liveMode, "Live", !buffered);
-    drawMode(layout.sequenceMode, "Sequence", buffered);
-
-    if (buffered) {
-        auto input = layout.roundsInput;
-        Rect stepper{layout.fewerRounds.left, input.top,
-                     layout.fewerRounds.width + input.width + layout.moreRounds.width, input.height};
-        centered("Rounds per update", {stepper.left, 5, stepper.width, 14}, 11, muted, true);
-        rounded(stepper, 7, button);
-        auto drawButton = [&](Rect r, char const* symbol, bool enabled) {
-            if (enabled && r.contains(mouse))
-                rounded(inset(r, 2), 5, hovered);
-            centered(symbol, r, 14, enabled ? text : muted, true);
-        };
-        drawButton(layout.fewerRounds, "-", roundsPerUpdate > 1);
-        drawButton(layout.moreRounds, "+", roundsPerUpdate < std::numeric_limits<unsigned>::max());
-        auto field = inset(input, 2);
-        rounded(field, 5, editingRounds ? accent : input.contains(mouse) ? hovered : background);
-        if (editingRounds)
-            rounded(inset(field, 1), 4, background);
-        auto value = editingRounds && !roundDraft.empty() ? roundDraft : std::to_string(roundsPerUpdate);
-        centered(value, input, 13, editingRounds && roundDraft.empty() ? muted : text, true);
-    }
+    drawMode(layout.liveMode, "Live", !sequence);
+    drawMode(layout.sequenceMode, "Sequence", sequence);
 
     auto play = layout.play;
     rounded(play, 8, play.contains(mouse) ? hovered : button);
