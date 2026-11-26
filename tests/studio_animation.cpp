@@ -152,7 +152,7 @@ bool slowMotionStaysVisible() {
     auto arrived = capture(animation).at(0);
     if (std::abs(arrived.vertices[0].x - right.vertices[0].x) >= .005f || arrived.rgba[0] - right.rgba[0] <= .005f)
         return false;
-    animation.advance(.1f, motionFrequency(1));
+    animation.advance(.3f, motionFrequency(1));
     return std::abs(capture(animation).at(0).rgba[0] - right.rgba[0]) < .005f;
 }
 
@@ -176,7 +176,7 @@ bool colorTakesLongerThanGeometry() {
     if (color <= 0 || color >= position || std::abs(opacity - position) > .001f)
         return false;
 
-    animation.advance(.2f, frequency);
+    animation.advance(.6f, frequency);
     color = progress(capture(animation).at(0).rgba[0], start.rgba[0], goal.rgba[0]);
     return std::abs(color - position) < .001f;
 }
@@ -205,7 +205,7 @@ int main() {
         return 1;
     }
     if (!colorTakesLongerThanGeometry()) {
-        std::cerr << "Color did not take 50% longer than geometry while opacity kept pace\n";
+        std::cerr << "Color did not take 2.5 times as long as geometry while opacity kept pace\n";
         return 1;
     }
 }

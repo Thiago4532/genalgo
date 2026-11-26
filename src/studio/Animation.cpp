@@ -192,7 +192,7 @@ void Animation::admitLayers() {
 
 void Animation::advance(f32 seconds, f32 frequency) {
     auto decay = std::exp(-frequency * seconds);
-    constexpr f32 colorDurationScale = 1.5f;
+    constexpr f32 colorDurationScale = 2.5f;
     auto colorFrequency = frequency / colorDurationScale;
     auto colorDecay = std::exp(-colorFrequency * seconds);
     // A departing layer frees its slot even while the surviving layers move slowly.
