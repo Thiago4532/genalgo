@@ -35,17 +35,14 @@ target_link_libraries(cpuFitnessEngine
   PUBLIC genalgoIncludes
 )
 
-add_executable(genalgo
-  src/main.cpp
+add_library(genalgoCore OBJECT
   src/Image.cpp
   src/globalRNG.cpp
   src/Triangle.cpp
   src/Individual.cpp
   src/Population.cpp
   src/FitnessEngine.cpp
-  src/SFMLRenderer.cpp
   src/PoorProfiler.cpp
-  src/SignalHandler.cpp
   src/JSONSerializer.cpp
   src/JSONDeserializer.cpp
   src/GlobalConfig.cpp
@@ -53,10 +50,18 @@ add_executable(genalgo
   src/BufferedSearch.cpp
   src/ColorRefit.cpp
   src/LayerFit.cpp
+  src/studio/SearchSession.cpp
+)
+target_compile_features(genalgoCore PUBLIC cxx_std_20)
+target_link_libraries(genalgoCore PUBLIC genalgoIncludes sfml-graphics OpenMP::OpenMP_CXX)
+
+add_executable(genalgo
+  src/main.cpp
+  src/SFMLRenderer.cpp
+  src/SignalHandler.cpp
   src/studio/Animation.cpp
   src/studio/FilePicker.cpp
   src/studio/Gallery.cpp
-  src/studio/SearchSession.cpp
   src/studio/Studio.cpp
 )
 
@@ -64,6 +69,7 @@ target_compile_features(genalgo PRIVATE cxx_std_20)
 target_include_directories(genalgo PRIVATE src/)
 
 target_link_libraries(genalgo
+  genalgoCore
   sfml-window
   sfml-system
   sfml-graphics
@@ -79,6 +85,11 @@ if(BUILD_TESTING)
   target_compile_features(genalgo_studio_animation_test PRIVATE cxx_std_20)
   target_link_libraries(genalgo_studio_animation_test PRIVATE genalgoIncludes)
   add_test(NAME genalgo_studio_animation COMMAND genalgo_studio_animation_test)
+
+  add_executable(genalgo_studio_search_test tests/studio_search.cpp)
+  target_link_libraries(genalgo_studio_search_test PRIVATE genalgoCore)
+  add_test(NAME genalgo_studio_search COMMAND genalgo_studio_search_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/examples/monalisa/monalisa.png)
 
   add_executable(genalgo_triangle_gradient_test tests/soft_triangle.cpp)
   target_compile_features(genalgo_triangle_gradient_test PRIVATE cxx_std_20)

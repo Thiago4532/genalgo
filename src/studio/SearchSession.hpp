@@ -23,8 +23,9 @@ public:
     ~SearchSession();
 
     void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect);
-    void pace(bool pause, unsigned maxRoundsPerSecond);
-    std::optional<Update> takeUpdate();
+    // A zero batch size publishes live updates. A positive size buffers one batch ahead.
+    void pace(bool pause, unsigned maxRoundsPerSecond, unsigned stepsPerUpdate);
+    std::optional<Update> takeUpdate(bool animationFinished);
 
 private:
     struct Target {
@@ -35,7 +36,6 @@ private:
     };
 
     void work(EngineFactory createEngine);
-    void publish(Update update);
 
     std::mutex mutex;
     std::condition_variable wake;
@@ -45,6 +45,7 @@ private:
     bool stop = false;
     bool paused = false;
     unsigned speed = 0;
+    unsigned stepsPerUpdate = 0;
     std::thread worker;
 };
 

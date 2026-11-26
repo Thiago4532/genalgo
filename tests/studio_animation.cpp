@@ -181,6 +181,31 @@ bool colorTakesLongerThanGeometry() {
     return std::abs(color - position) < .001f;
 }
 
+bool completionWaitsForColorAndLeavingLayers() {
+    constexpr f32 pixelSize = 1.f / 800;
+    Animation animation(1);
+    auto start = triangle(1, .1f);
+    auto end = triangle(1, .65f);
+    end.rgba[0] = .15f;
+    animation.aim({start});
+    settle(animation);
+    animation.aim({end});
+    animation.advance(1.f, 15);
+    if (animation.finishIfSettled(pixelSize))
+        return false;
+
+    animation.advance(.5f, 15);
+    if (!animation.finishIfSettled(pixelSize) || !samePose(end, capture(animation).at(0)))
+        return false;
+
+    auto replacement = triangle(2, .1f, .8f);
+    animation.aim({replacement});
+    if (animation.finishIfSettled(pixelSize))
+        return false;
+    settle(animation);
+    return animation.finishIfSettled(pixelSize) && capture(animation).at(0).id == replacement.id;
+}
+
 } // namespace
 
 int main() {
@@ -206,6 +231,10 @@ int main() {
     }
     if (!colorTakesLongerThanGeometry()) {
         std::cerr << "Color did not take 2.5 times as long as geometry while opacity kept pace\n";
+        return 1;
+    }
+    if (!completionWaitsForColorAndLeavingLayers()) {
+        std::cerr << "A buffered transition finished while a visible layer was still changing\n";
         return 1;
     }
 }

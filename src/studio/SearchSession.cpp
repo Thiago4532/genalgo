@@ -68,6 +68,7 @@ struct Run {
     BufferedSearch search;
     std::unique_ptr<FitnessEngine> engine;
     i64 round = 0;
+    unsigned stepsInBatch = 0;
     bool changed = false;
     Clock::time_point lastUpdate{};
 
@@ -83,6 +84,8 @@ struct Run {
         engine->evaluateTiled(candidates);
         best = std::move(candidates.front());
     }
+
+    bool canStep() const { return round == 0 || best.getWeightedFitness() != 0; }
 
     void step() {
         auto previous = best.getWeightedFitness();
@@ -118,24 +121,26 @@ void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visi
     wake.notify_one();
 }
 
-void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond) {
+void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, unsigned batchSize) {
     {
         std::lock_guard lock(mutex);
         paused = pause;
         speed = maxRoundsPerSecond;
+        stepsPerUpdate = batchSize;
     }
     wake.notify_one();
 }
 
-std::optional<SearchSession::Update> SearchSession::takeUpdate() {
-    std::lock_guard lock(mutex);
-    return std::exchange(latest, std::nullopt);
-}
-
-void SearchSession::publish(Update update) {
-    std::lock_guard lock(mutex);
-    if (update.revision == requested)
-        latest = std::move(update);
+std::optional<SearchSession::Update> SearchSession::takeUpdate(bool animationFinished) {
+    std::unique_lock lock(mutex);
+    if (!latest || (stepsPerUpdate && !latest->failed && (paused || !animationFinished)))
+        return {};
+    auto result = std::exchange(latest, std::nullopt);
+    bool buffered = stepsPerUpdate != 0;
+    lock.unlock();
+    if (buffered)
+        wake.notify_one();
+    return result;
 }
 
 void SearchSession::work(EngineFactory createEngine) {
@@ -149,40 +154,56 @@ void SearchSession::work(EngineFactory createEngine) {
     globalRNG.seed(globalCfg.seed);
 
     for (;;) {
-        std::optional<Target> next;
-        bool step = false;
-        bool flush = false;
-        {
-            std::unique_lock lock(mutex);
-            const auto now = Clock::now();
-            if (stop)
-                return;
-            if (pending) {
-                next = std::exchange(pending, std::nullopt);
-            } else {
-                auto nextUpdate = never;
-                auto nextRound = never;
-                if (run && run->changed)
-                    nextUpdate = paused ? now : run->lastUpdate + publishPeriod;
-                if (run && !paused && (run->round == 0 || run->best.getWeightedFitness() != 0))
-                    nextRound = speed ? lastRound + 1'000'000'000ns / speed : now;
-                if (now >= nextUpdate) {
-                    flush = true;
-                } else if (now >= nextRound) {
-                    step = true;
-                    lastRound = now;
+        try {
+            std::optional<Target> next;
+            {
+                std::unique_lock lock(mutex);
+                if (stop)
+                    return;
+                if (pending) {
+                    next = std::exchange(pending, std::nullopt);
                 } else {
-                    auto deadline = std::min(nextRound, nextUpdate);
-                    if (deadline == never)
-                        wake.wait(lock);
-                    else
-                        wake.wait_until(lock, deadline);
-                    continue;
+                    const auto now = Clock::now();
+                    const bool buffered = stepsPerUpdate != 0;
+                    auto nextUpdate = never;
+                    auto nextRound = never;
+                    if (run && (!buffered || !latest)) {
+                        if (buffered) {
+                            if (run->stepsInBatch >= stepsPerUpdate || (!run->canStep() && run->changed))
+                                nextUpdate = now;
+                        } else {
+                            run->stepsInBatch = 0;
+                            if (run->changed)
+                                nextUpdate = paused ? now : run->lastUpdate + publishPeriod;
+                        }
+                        if (!paused && run->canStep())
+                            nextRound = speed ? lastRound + 1'000'000'000ns / speed : now;
+                    }
+                    if (now >= nextUpdate) {
+                        // Even a batch with no improvement occupies the buffer until playback catches up.
+                        std::optional<Drawing> best;
+                        if (run->changed)
+                            best = present(run->best, globalCfg.targetImage);
+                        latest = Update{revision, std::move(best), imageAspect()};
+                        run->lastUpdate = now;
+                        run->changed = false;
+                        run->stepsInBatch = 0;
+                        continue;
+                    }
+                    if (now < nextRound) {
+                        auto deadline = std::min(nextRound, nextUpdate);
+                        if (deadline == never)
+                            wake.wait(lock);
+                        else
+                            wake.wait_until(lock, deadline);
+                        continue;
+                    }
+                    lastRound = now;
+                    if (buffered)
+                        ++run->stepsInBatch;
                 }
             }
-        }
 
-        try {
             if (next) {
                 run.reset();
                 revision = next->revision;
@@ -200,18 +221,15 @@ void SearchSession::work(EngineFactory createEngine) {
                 auto frame = ImageFrame::fit(next->canvasAspect, imageAspect());
                 run = std::make_unique<Run>(next->visible, frame, nextId, createEngine);
                 lastRound = {};
-            } else if (step) {
+            } else {
                 run->step();
-            }
-            if (run && run->changed && (flush || Clock::now() - run->lastUpdate >= publishPeriod)) {
-                publish({revision, present(run->best, globalCfg.targetImage), imageAspect()});
-                run->lastUpdate = Clock::now();
-                run->changed = false;
             }
         } catch (std::exception const& error) {
             std::cerr << "genalgo: " << error.what() << '\n';
             run.reset();
-            publish({.revision = revision, .best = std::nullopt, .failed = true});
+            std::lock_guard lock(mutex);
+            if (revision == requested)
+                latest = Update{.revision = revision, .best = std::nullopt, .failed = true};
         }
     }
 }

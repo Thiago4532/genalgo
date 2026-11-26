@@ -13,6 +13,7 @@ public:
 
     void aim(Drawing const& best);
     void advance(f32 seconds, f32 frequency);
+    bool finishIfSettled(f32 pixelSize);
     void hold();
     void capture(Drawing& visible) const;
 

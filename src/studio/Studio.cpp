@@ -8,9 +8,11 @@
 #include "SignalHandler.hpp"
 #include <SFML/Graphics.hpp>
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -33,18 +35,24 @@ const sf::Color accentText(23, 44, 29);
 const sf::Color errorTone(252, 187, 156);
 
 constexpr unsigned minWidth = 760, minHeight = 520;
+constexpr unsigned defaultSteps = 32;
+constexpr std::size_t maxStepDigits = std::numeric_limits<unsigned>::digits10 + 1;
 constexpr f32 gap = 10;
 
 struct Layout {
     f32 width, height;
     f32 side;
-    Rect canvas, gallery, import, emptyImport, play, full, search, unlimited, motion;
+    Rect canvas, gallery, import, emptyImport, play, liveMode, bufferedMode, stepInput;
+    Rect full, search, unlimited, motion;
 
     explicit Layout(sf::Vector2u size) : width(size.x), height(size.y), side(std::clamp(width * .245f, 214.f, 316.f)) {
         f32 main = width - side;
         f32 edge = main < 650 ? 18.f : 26.f;
         canvas = {edge, 68, main - edge * 2, height - 170};
         play = {main - edge - 100, 15, 100, 36};
+        liveMode = {play.left - 159, play.top, 59, play.height};
+        bufferedMode = {liveMode.left + liveMode.width, play.top, 88, play.height};
+        stepInput = {liveMode.left - 94, play.top, 82, play.height};
         import = {main + 18, 63, side - 36, 38};
         emptyImport = {canvas.left + (canvas.width - 168) / 2, canvas.top + (canvas.height - 42) / 2, 168, 42};
         gallery = {main + 18, 120, side - 40, height - 137};
@@ -139,6 +147,7 @@ private:
     void pump(Layout const& layout);
     void click(Layout const& layout, XY mouse);
     void dragSlider(Layout const& layout, f32 x);
+    void finishStepEdit(bool apply);
     void setPace();
     void import();
     void collect();
@@ -171,9 +180,12 @@ private:
     std::optional<std::size_t> active;
     std::optional<Drawing> targetDrawing;
     u64 revision = 0;
+    unsigned steps = defaultSteps;
     f32 targetAspect = 0, viewAspect = 1, scroll = 0;
     f32 searchSpeed = .56f, motionSpeed = .55f;
     bool fullImage = false, unlimited = true, paused = false, failed = false;
+    bool buffered = false, animationFinished = true, editingSteps = false;
+    std::string stepDraft;
     Slider dragging = Slider::none;
     sf::String notification;
     sf::Clock notificationAge;
@@ -220,6 +232,9 @@ int Window::loop() {
         collect();
         auto dt = std::min(.05f, tick.restart().asSeconds());
         animation.advance(dt, motionFrequency(motionSpeed));
+        // Paint the completed drawing before collect can take the next one.
+        if (buffered && !animationFinished)
+            animationFinished = animation.finishIfSettled(1.f / area.height);
         paint(layout);
     }
     return 0;
@@ -239,6 +254,9 @@ void Window::pump(Layout const& layout) {
             break;
         }
         case sf::Event::LostFocus:
+            finishStepEdit(true);
+            dragging = Slider::none;
+            break;
         case sf::Event::MouseButtonReleased:
             dragging = Slider::none;
             break;
@@ -255,7 +273,21 @@ void Window::pump(Layout const& layout) {
                 event.mouseWheelScroll.x >= layout.width - layout.side)
                 scroll = std::clamp(scroll - event.mouseWheelScroll.delta * 68, 0.f, layout.maxScroll(cards.size()));
             break;
+        case sf::Event::TextEntered:
+            if (editingSteps && stepDraft.size() < maxStepDigits &&
+                event.text.unicode >= '0' && event.text.unicode <= '9')
+                stepDraft.push_back(static_cast<char>(event.text.unicode));
+            break;
         case sf::Event::KeyPressed:
+            if (editingSteps) {
+                if (event.key.code == sf::Keyboard::Enter || event.key.code == sf::Keyboard::Escape)
+                    finishStepEdit(event.key.code == sf::Keyboard::Enter);
+                else if (event.key.code == sf::Keyboard::Backspace && !stepDraft.empty())
+                    stepDraft.pop_back();
+                else if (event.key.code == sf::Keyboard::A && event.key.control)
+                    stepDraft.clear();
+                break;
+            }
             if (event.key.code == sf::Keyboard::O && event.key.control)
                 import();
             if (event.key.code == sf::Keyboard::Space && active) {
@@ -270,6 +302,13 @@ void Window::pump(Layout const& layout) {
 }
 
 void Window::click(Layout const& layout, XY mouse) {
+    if (active && buffered && layout.stepInput.contains(mouse)) {
+        if (!editingSteps)
+            stepDraft.clear();
+        editingSteps = true;
+        return;
+    }
+    finishStepEdit(true);
     auto importRect = active || !cards.empty() ? layout.import : layout.emptyImport;
     if (importRect.contains(mouse)) {
         import();
@@ -282,6 +321,9 @@ void Window::click(Layout const& layout, XY mouse) {
     } else if (active) {
         if (layout.play.contains(mouse)) {
             paused = !paused;
+            setPace();
+        } else if (layout.liveMode.contains(mouse) || layout.bufferedMode.contains(mouse)) {
+            buffered = layout.bufferedMode.contains(mouse);
             setPace();
         } else if (layout.full.contains(mouse)) {
             fullImage = !fullImage;
@@ -311,8 +353,24 @@ void Window::dragSlider(Layout const& layout, f32 x) {
     }
 }
 
+void Window::finishStepEdit(bool apply) {
+    if (!editingSteps)
+        return;
+    editingSteps = false;
+    if (!apply || stepDraft.empty())
+        return;
+    unsigned value = 0;
+    auto end = stepDraft.data() + stepDraft.size();
+    auto parsed = std::from_chars(stepDraft.data(), end, value);
+    if (parsed.ec == std::errc{} && parsed.ptr == end) {
+        steps = std::max(value, 1u);
+        setPace();
+    }
+}
+
 void Window::setPace() {
-    session.pace(paused, unlimited ? 0 : unsigned(std::lround(std::exp2(10.f * searchSpeed))));
+    auto roundsPerSecond = unlimited ? 0u : unsigned(std::lround(std::exp2(10.f * searchSpeed)));
+    session.pace(paused, roundsPerSecond, buffered ? steps : 0u);
 }
 
 void Window::import() {
@@ -343,7 +401,7 @@ void Window::collect() {
                 select(0);
         }
     }
-    if (auto update = session.takeUpdate(); update && update->revision == revision) {
+    if (auto update = session.takeUpdate(animationFinished); update && update->revision == revision) {
         failed = update->failed;
         if (failed) {
             notify("Could not start search for this image");
@@ -360,6 +418,7 @@ void Window::select(std::size_t index) {
     failed = false;
     targetDrawing.reset();
     animation.hold();
+    animationFinished = true;
     Drawing visible;
     animation.capture(visible);
 
@@ -381,6 +440,7 @@ void Window::placeDrawing() {
         for (auto& vertex : pose.vertices)
             vertex = placement.toScene(vertex);
     animation.aim(placed);
+    animationFinished = false;
 }
 
 void Window::notify(sf::String message) {
@@ -531,6 +591,27 @@ void Window::paintControls(Layout const& layout) {
     if (!active)
         return;
     auto mouse = XY(sf::Mouse::getPosition(window));
+    auto modes = layout.liveMode;
+    modes.width += layout.bufferedMode.width;
+    rounded(modes, 8, button);
+    auto drawMode = [&](Rect r, char const* name, bool selected) {
+        if (selected || r.contains(mouse))
+            rounded(inset(r, 3), 6, selected ? accent : hovered);
+        centered(name, r, 13, selected ? accentText : text, true);
+    };
+    drawMode(layout.liveMode, "Live", !buffered);
+    drawMode(layout.bufferedMode, "Buffered", buffered);
+
+    if (buffered) {
+        auto input = layout.stepInput;
+        label("Steps", {input.left - 42, input.top + 13}, 12, text, true);
+        rounded(input, 7, editingSteps ? accent : input.contains(mouse) ? hovered : button);
+        if (editingSteps)
+            rounded(inset(input, 1), 6, button);
+        auto value = editingSteps && !stepDraft.empty() ? stepDraft : std::to_string(steps);
+        centered(value, input, 13, editingSteps && stepDraft.empty() ? muted : text, true);
+    }
+
     auto play = layout.play;
     rounded(play, 8, play.contains(mouse) ? hovered : button);
     centered(paused ? "Resume" : "Pause", {play.left + 13, play.top, play.width, play.height}, 13, text, true);

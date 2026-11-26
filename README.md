@@ -25,6 +25,8 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 
 The studio uses cached adaptive search with 100 triangles by default. When you switch images, the triangles on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
 
+**Live** follows improvements as they arrive. **Buffered** finishes each transition before starting the next one. **Steps** sets how many search rounds can run ahead while the current drawing is moving.
+
 Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again. The studio also accepts `--max-triangles` and `-e MT` or `-e ST`.
 
 ## Run

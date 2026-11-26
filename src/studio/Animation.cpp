@@ -221,6 +221,38 @@ void Animation::advance(f32 seconds, f32 frequency) {
         std::stable_sort(tracks.begin(), tracks.end(), below);
 }
 
+bool Animation::finishIfSettled(f32 pixelSize) {
+    if (!waiting.empty())
+        return false;
+    const auto within = [](f32 shown, f32 velocity, f32 goal, f32 tolerance) {
+        return std::abs(shown - goal) <= tolerance && std::abs(velocity) <= tolerance * 60;
+    };
+    const auto vertexTolerance = pixelSize * .35f;
+    for (auto const& track : tracks) {
+        if (track.leaving || !within(track.depth, track.depthVelocity, track.goalDepth, .01f))
+            return false;
+        for (std::size_t i = 0; i < track.shown.vertices.size(); ++i) {
+            auto current = track.shown.vertices[i];
+            auto velocity = track.velocity.vertices[i];
+            auto target = track.goal.vertices[i];
+            if (!within(current.x, velocity.x, target.x, vertexTolerance) ||
+                !within(current.y, velocity.y, target.y, vertexTolerance))
+                return false;
+        }
+        for (std::size_t i = 0; i < track.shown.rgba.size(); ++i)
+            if (!within(track.shown.rgba[i], track.velocity.rgba[i], track.goal.rgba[i], visibleAlpha))
+                return false;
+    }
+    for (auto& track : tracks) {
+        track.shown = track.goal;
+        track.velocity = {};
+        track.depth = track.goalDepth;
+        track.depthVelocity = 0;
+    }
+    std::ranges::sort(tracks, {}, &Track::depth);
+    return true;
+}
+
 void Animation::hold() {
     waiting.clear();
     std::erase_if(tracks, [](Track const& track) { return track.shown.rgba[3] < visibleAlpha; });
