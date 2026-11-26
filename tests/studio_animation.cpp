@@ -36,19 +36,21 @@ bool samePose(Pose const& a, Pose const& b) {
 bool retargetWhileMoving() {
     Animation animation(1);
     auto left = triangle(1, .1f);
+    auto right = triangle(1, .65f);
+    right.rgba[0] = .15f;
     animation.aim({left});
     settle(animation);
-    animation.aim({triangle(1, .65f)});
+    animation.aim({right});
     animation.advance(.06f, 15);
     auto before = capture(animation).at(0);
     animation.aim({left});
     if (!samePose(before, capture(animation).at(0)))
         return false;
 
-    // Even when the new goal is behind the triangle, the next frame carries its velocity.
+    // Reversing a goal preserves the movement already on screen.
     animation.advance(.001f, 15);
     auto visible = capture(animation).at(0);
-    if (visible.vertices.front().x <= before.vertices.front().x)
+    if (visible.vertices.front().x <= before.vertices.front().x || visible.rgba[0] >= before.rgba[0])
         return false;
     animation.hold();
     settle(animation);
@@ -148,8 +150,35 @@ bool slowMotionStaysVisible() {
 
     animation.advance(.2f, motionFrequency(1));
     auto arrived = capture(animation).at(0);
-    return std::abs(arrived.vertices[0].x - right.vertices[0].x) < .005f &&
-           std::abs(arrived.rgba[0] - right.rgba[0]) < .005f;
+    if (std::abs(arrived.vertices[0].x - right.vertices[0].x) >= .005f || arrived.rgba[0] - right.rgba[0] <= .005f)
+        return false;
+    animation.advance(.1f, motionFrequency(1));
+    return std::abs(capture(animation).at(0).rgba[0] - right.rgba[0]) < .005f;
+}
+
+bool colorTakesLongerThanGeometry() {
+    Animation animation(1);
+    auto start = triangle(1, .1f);
+    auto goal = triangle(1, .65f);
+    goal.rgba[0] = .15f;
+    goal.rgba[3] = .4f;
+    animation.aim({start});
+    settle(animation);
+    animation.aim({goal});
+
+    auto progress = [](f32 value, f32 from, f32 to) { return (value - from) / (to - from); };
+    auto frequency = motionFrequency(.5f);
+    animation.advance(.4f, frequency);
+    auto moving = capture(animation).at(0);
+    auto position = progress(moving.vertices[0].x, start.vertices[0].x, goal.vertices[0].x);
+    auto color = progress(moving.rgba[0], start.rgba[0], goal.rgba[0]);
+    auto opacity = progress(moving.rgba[3], start.rgba[3], goal.rgba[3]);
+    if (color <= 0 || color >= position || std::abs(opacity - position) > .001f)
+        return false;
+
+    animation.advance(.2f, frequency);
+    color = progress(capture(animation).at(0).rgba[0], start.rgba[0], goal.rgba[0]);
+    return std::abs(color - position) < .001f;
 }
 
 } // namespace
@@ -173,6 +202,10 @@ int main() {
     }
     if (!slowMotionStaysVisible()) {
         std::cerr << "The motion speed slider did not pace a stream of updates\n";
+        return 1;
+    }
+    if (!colorTakesLongerThanGeometry()) {
+        std::cerr << "Color did not take 50% longer than geometry while opacity kept pace\n";
         return 1;
     }
 }

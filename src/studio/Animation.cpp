@@ -198,6 +198,9 @@ void Animation::admitLayers() {
 
 void Animation::advance(f32 seconds, f32 frequency) {
     auto decay = std::exp(-frequency * seconds);
+    constexpr f32 colorDurationScale = 1.5f;
+    auto colorFrequency = frequency / colorDurationScale;
+    auto colorDecay = std::exp(-colorFrequency * seconds);
     // A departing layer frees its slot even while the surviving layers move slowly.
     auto exitFrequency = std::max(3.5f, frequency);
     auto exitDecay = std::exp(-exitFrequency * seconds);
@@ -212,7 +215,7 @@ void Animation::advance(f32 seconds, f32 frequency) {
             move(track.shown.vertices[i].y, track.velocity.vertices[i].y, track.goal.vertices[i].y);
         }
         for (std::size_t i = 0; i < 3; ++i)
-            move(track.shown.rgba[i], track.velocity.rgba[i], track.goal.rgba[i]);
+            spring(track.shown.rgba[i], track.velocity.rgba[i], track.goal.rgba[i], seconds, colorFrequency, colorDecay);
         if (track.leaving)
             spring(track.shown.rgba[3], track.velocity.rgba[3], 0, seconds, exitFrequency, exitDecay);
         else
