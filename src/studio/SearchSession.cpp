@@ -87,8 +87,11 @@ struct Run {
     void step() {
         auto previous = best.getWeightedFitness();
         auto count = best.size();
-        search.step(best, *engine, ++round);
-        changed |= previous != best.getWeightedFitness() || count != best.size();
+        ++round;
+        if (previous != 0)
+            search.step(best, *engine, round);
+        // Publish the evaluated seed even if it already matches the new target.
+        changed |= round == 1 || previous != best.getWeightedFitness() || count != best.size();
     }
 };
 
@@ -161,7 +164,7 @@ void SearchSession::work(EngineFactory createEngine) {
                 auto nextRound = never;
                 if (run && run->changed)
                     nextUpdate = paused ? now : run->lastUpdate + publishPeriod;
-                if (run && !paused && run->best.getWeightedFitness() != 0)
+                if (run && !paused && (run->round == 0 || run->best.getWeightedFitness() != 0))
                     nextRound = speed ? lastRound + 1'000'000'000ns / speed : now;
                 if (now >= nextUpdate) {
                     flush = true;
@@ -197,7 +200,6 @@ void SearchSession::work(EngineFactory createEngine) {
                 auto frame = ImageFrame::fit(next->canvasAspect, imageAspect());
                 run = std::make_unique<Run>(next->visible, frame, nextId, createEngine);
                 lastRound = {};
-                publish({revision, std::nullopt, imageAspect()});
             } else if (step) {
                 run->step();
             }

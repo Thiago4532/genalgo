@@ -76,6 +76,11 @@ Rect artworkArea(Layout const& layout) {
     return inset(layout.canvas, 23);
 }
 
+ImageFrame canvasFrame(Layout const& layout) {
+    const auto scale = artworkArea(layout).height;
+    return {layout.canvas.width / scale, layout.canvas.height / scale};
+}
+
 Rect fit(Rect rect, f32 aspect) {
     auto width = std::min(rect.width, rect.height * aspect);
     auto height = width / aspect;
@@ -340,14 +345,13 @@ void Window::collect() {
     }
     if (auto update = session.takeUpdate(); update && update->revision == revision) {
         failed = update->failed;
-        if (failed)
+        if (failed) {
             notify("Could not start search for this image");
-        if (update->aspect > 0)
+        } else if (update->best) {
             targetAspect = update->aspect;
-        if (update->best)
             targetDrawing = std::move(update->best);
-        if (!failed)
             placeDrawing();
+        }
     }
 }
 
@@ -355,35 +359,28 @@ void Window::select(std::size_t index) {
     active = index;
     failed = false;
     targetDrawing.reset();
-    targetAspect = 0;
     animation.hold();
     Drawing visible;
     animation.capture(visible);
-    auto clip = animation.frame();
-    if (!clip.empty())
-        std::erase_if(visible, [&](Pose const& pose) { return !clip.overlaps(pose); });
 
-    auto area = artworkArea(Layout(window.getSize()));
+    Layout layout(window.getSize());
+    auto canvas = canvasFrame(layout);
+    std::erase_if(visible, [&](Pose const& pose) { return !canvas.overlaps(pose); });
+    auto area = artworkArea(layout);
     viewAspect = area.width / area.height;
-    auto& card = cards[index];
-    auto size = card.thumbnail().getSize();
-    if (clip.empty() && size.x && size.y)
-        animation.setFrame(ImageFrame::fit(viewAspect, f32(size.x) / size.y));
+    auto const& card = cards[index];
     session.open(++revision, fullImage ? card.image.original : card.image.preview, std::move(visible), viewAspect);
 }
 
 void Window::placeDrawing() {
-    if (targetAspect <= 0)
+    if (!targetDrawing)
         return;
     auto placement = ImageFrame::fit(viewAspect, targetAspect);
-    animation.setFrame(placement);
-    if (targetDrawing) {
-        auto placed = *targetDrawing;
-        for (auto& pose : placed)
-            for (auto& vertex : pose.vertices)
-                vertex = placement.toScene(vertex);
-        animation.aim(placed);
-    }
+    auto placed = *targetDrawing;
+    for (auto& pose : placed)
+        for (auto& vertex : pose.vertices)
+            vertex = placement.toScene(vertex);
+    animation.aim(placed);
 }
 
 void Window::notify(sf::String message) {
@@ -464,28 +461,15 @@ sf::View Window::viewport(Rect pixels, Rect world) const {
 }
 
 void Window::paintCanvas(Layout const& layout) {
-    rounded(layout.canvas, 12, stage);
+    block(layout.canvas, sf::Color::Black);
     if (!active) {
         if (cards.empty())
             importButton(layout.emptyImport);
         return;
     }
-    auto clip = animation.frame();
-    if (clip.empty())
-        return;
-    auto area = artworkArea(layout);
-    auto scale = area.height;
-    XY center{area.left + area.width / 2, area.top + area.height / 2};
-    auto width = std::min(area.width, clip.width * scale);
-    auto height = std::min(area.height, clip.height * scale);
-    Rect art{std::round(center.x - width / 2), std::round(center.y - height / 2),
-             std::max(1.f, std::round(width)), std::max(1.f, std::round(height))};
-    block({art.left - 1, art.top - 1, art.width + 2, art.height + 2}, line);
-    block(art, sf::Color::Black);
+    auto canvas = canvasFrame(layout);
     auto previous = window.getView();
-    // Update the crop without changing the mapping from scene coordinates to pixels.
-    window.setView(viewport(art, {(art.left - center.x) / scale, (art.top - center.y) / scale,
-                                  art.width / scale, art.height / scale}));
+    window.setView(viewport(layout.canvas, {-canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height}));
     animation.capture(frame);
     mesh.resize(frame.size() * 3);
     auto byte = [](f32 value) { return sf::Uint8(std::lround(255 * std::clamp(value, 0.f, 1.f))); };

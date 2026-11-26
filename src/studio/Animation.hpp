@@ -11,8 +11,6 @@ class Animation {
 public:
     explicit Animation(std::size_t limit) : limit(limit) {}
 
-    void setFrame(ImageFrame frame);
-    ImageFrame frame() const { return shownFrame; }
     void aim(Drawing const& best);
     void advance(f32 seconds, f32 frequency);
     void hold();
@@ -34,8 +32,6 @@ private:
     std::size_t limit;
     std::vector<Track> tracks;
     std::vector<Track> waiting;
-    ImageFrame shownFrame, goalFrame;
-    ImageFrame frameVelocity;
 };
 
 } // namespace genalgo::studio

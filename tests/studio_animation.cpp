@@ -97,38 +97,38 @@ bool leaveRoomForNewLayers() {
     return drawing.size() == 1 && drawing.front().id == 2;
 }
 
-bool changingFramePreservesGeometry() {
+bool movingBetweenImagesKeepsSignedGeometry() {
     Animation animation(1);
     auto portrait = ImageFrame::fit(1.4f, .67f);
     auto landscape = ImageFrame::fit(1.4f, 1.8f);
-    auto pose = triangle(1, .2f);
-    for (auto& vertex : pose.vertices)
-        vertex = portrait.toScene(vertex);
-    animation.setFrame(portrait);
-    animation.aim({pose});
-    settle(animation);
-
-    animation.setFrame(landscape);
-    animation.advance(.5f, motionFrequency(.5f));
-    auto halfway = animation.frame();
-    if (halfway.width <= portrait.width || halfway.width >= landscape.width ||
-        halfway.height <= landscape.height || halfway.height >= portrait.height ||
-        !samePose(pose, capture(animation).at(0)))
+    auto start = triangle(1, .225f);
+    for (auto& vertex : start.vertices)
+        vertex = landscape.toScene(vertex);
+    if (!portrait.overlaps(start) || portrait.toImage(start.vertices[0]).x >= 0)
         return false;
 
-    animation.hold();
-    settle(animation);
-    auto frozen = animation.frame();
-    if (frozen.width != halfway.width || frozen.height != halfway.height)
-        return false;
-
-    // The coordinates used to seed the new target place each vertex back at its screen position.
-    for (auto vertex : pose.vertices) {
-        auto reprojected = landscape.toScene(landscape.toImage(vertex));
+    // Reprojection preserves positions even when a vertex lies beyond the target image.
+    for (auto vertex : start.vertices) {
+        auto reprojected = portrait.toScene(portrait.toImage(vertex));
         if (std::abs(reprojected.x - vertex.x) > .00001f || std::abs(reprojected.y - vertex.y) > .00001f)
             return false;
     }
-    return true;
+
+    animation.aim({start});
+    settle(animation);
+    auto goal = start;
+    for (auto& vertex : goal.vertices)
+        vertex.x += .29f;
+    animation.aim({goal});
+    if (!samePose(start, capture(animation).at(0)))
+        return false;
+
+    animation.advance(.1f, motionFrequency(.5f));
+    auto moving = capture(animation).at(0).vertices[0];
+    if (moving.x <= start.vertices[0].x || portrait.toImage(moving).x >= 0)
+        return false;
+    settle(animation);
+    return samePose(goal, capture(animation).at(0));
 }
 
 bool slowMotionStaysVisible() {
@@ -196,8 +196,8 @@ int main() {
         std::cerr << "An unmatched transition lost its new layer or exceeded the triangle limit\n";
         return 1;
     }
-    if (!changingFramePreservesGeometry()) {
-        std::cerr << "The image frame distorted or displaced the triangle geometry\n";
+    if (!movingBetweenImagesKeepsSignedGeometry()) {
+        std::cerr << "Switching image placement distorted the moving triangle or clamped its coordinates\n";
         return 1;
     }
     if (!slowMotionStaysVisible()) {

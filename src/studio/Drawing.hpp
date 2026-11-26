@@ -24,8 +24,6 @@ struct ImageFrame {
         return {std::min(canvasAspect, imageAspect), std::min(1.f, canvasAspect / imageAspect)};
     }
 
-    bool empty() const { return width <= 0 || height <= 0; }
-
     Point<f32> toScene(Point<f32> p) const {
         return {(p.x - .5f) * width, (p.y - .5f) * height};
     }
