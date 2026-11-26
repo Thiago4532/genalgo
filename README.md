@@ -25,7 +25,7 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 
 The studio uses cached adaptive search with 100 triangles by default. When you switch images, the triangles on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
 
-**Live** follows improvements as they arrive. **Buffered** finishes each transition before starting the next one. **Steps** sets how many search rounds can run ahead while the current drawing is moving.
+**Live** follows improvements as they arrive. **Sequence** finishes each transition before starting the next one. **Rounds per update** sets the maximum number of search rounds in each batch. Type a value or use the minus and plus buttons.
 
 The drawing responds as you drag **Triangles**. The slider goes up to 1,000 or the starting `--max-triangles` value if it is higher.
 

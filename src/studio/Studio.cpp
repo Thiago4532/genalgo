@@ -35,16 +35,17 @@ const sf::Color accentText(23, 44, 29);
 const sf::Color errorTone(252, 187, 156);
 
 constexpr unsigned minWidth = 760, minHeight = 520;
-constexpr unsigned defaultSteps = 32;
+constexpr unsigned defaultRoundsPerUpdate = 32;
 constexpr i32 defaultTriangleSliderMax = 1000;
 static_assert(defaultTriangleSliderMax <= GlobalConfig::maxSupportedTriangles);
-constexpr std::size_t maxStepDigits = std::numeric_limits<unsigned>::digits10 + 1;
+constexpr std::size_t maxRoundDigits = std::numeric_limits<unsigned>::digits10 + 1;
 constexpr f32 gap = 10;
 
 struct Layout {
     f32 width, height;
     f32 side;
-    Rect canvas, gallery, import, emptyImport, play, liveMode, bufferedMode, stepInput;
+    Rect canvas, gallery, import, emptyImport, play, liveMode, sequenceMode;
+    Rect roundsInput, fewerRounds, moreRounds;
     Rect full, search, unlimited, motion, triangles;
 
     explicit Layout(sf::Vector2u size) : width(size.x), height(size.y), side(std::clamp(width * .245f, 214.f, 316.f)) {
@@ -53,8 +54,10 @@ struct Layout {
         canvas = {edge, 68, main - edge * 2, height - 170};
         play = {main - edge - 100, 15, 100, 36};
         liveMode = {play.left - 159, play.top, 59, play.height};
-        bufferedMode = {liveMode.left + liveMode.width, play.top, 88, play.height};
-        stepInput = {liveMode.left - 94, play.top, 82, play.height};
+        sequenceMode = {liveMode.left + liveMode.width, play.top, 88, play.height};
+        roundsInput = {liveMode.left - 119, 23, 82, 29};
+        fewerRounds = {roundsInput.left - 25, roundsInput.top, 25, roundsInput.height};
+        moreRounds = {roundsInput.left + roundsInput.width, roundsInput.top, 25, roundsInput.height};
         import = {main + 18, 63, side - 36, 38};
         emptyImport = {canvas.left + (canvas.width - 168) / 2, canvas.top + (canvas.height - 42) / 2, 168, 42};
         gallery = {main + 18, 120, side - 40, height - 213};
@@ -153,7 +156,8 @@ private:
     void applyTriangleDrag();
     void finishDrag();
     void setTriangleLimit(i32 value);
-    void finishStepEdit(bool apply);
+    void finishRoundEdit(bool apply);
+    void setRoundsPerUpdate(unsigned value);
     void setPace();
     void import();
     void collect();
@@ -186,15 +190,15 @@ private:
     std::optional<std::size_t> active;
     std::optional<Drawing> targetDrawing;
     u64 revision = 0;
-    unsigned steps = defaultSteps;
+    unsigned roundsPerUpdate = defaultRoundsPerUpdate;
     const i32 triangleSliderMax = std::max(defaultTriangleSliderMax, globalCfg.maxTriangles);
     i32 triangleLimit = globalCfg.maxTriangles, triangleSliderValue = triangleLimit;
     f32 targetAspect = 0, viewAspect = 1, scroll = 0;
     f32 searchSpeed = .56f, motionSpeed = .55f;
     bool fullImage = false, unlimited = true, paused = false, failed = false;
-    bool buffered = false, animationFinished = true, editingSteps = false;
+    bool buffered = false, animationFinished = true, editingRounds = false;
     bool triangleSliderFocused = false;
-    std::string stepDraft;
+    std::string roundDraft;
     Slider dragging = Slider::none;
     sf::String notification;
     sf::Clock notificationAge;
@@ -265,7 +269,7 @@ void Window::pump(Layout const& layout) {
             break;
         }
         case sf::Event::LostFocus:
-            finishStepEdit(true);
+            finishRoundEdit(true);
             finishDrag();
             triangleSliderFocused = false;
             break;
@@ -290,18 +294,18 @@ void Window::pump(Layout const& layout) {
                 scroll = std::clamp(scroll - event.mouseWheelScroll.delta * 68, 0.f, layout.maxScroll(cards.size()));
             break;
         case sf::Event::TextEntered:
-            if (editingSteps && stepDraft.size() < maxStepDigits &&
+            if (editingRounds && roundDraft.size() < maxRoundDigits &&
                 event.text.unicode >= '0' && event.text.unicode <= '9')
-                stepDraft.push_back(static_cast<char>(event.text.unicode));
+                roundDraft.push_back(static_cast<char>(event.text.unicode));
             break;
         case sf::Event::KeyPressed:
-            if (editingSteps) {
+            if (editingRounds) {
                 if (event.key.code == sf::Keyboard::Enter || event.key.code == sf::Keyboard::Escape)
-                    finishStepEdit(event.key.code == sf::Keyboard::Enter);
-                else if (event.key.code == sf::Keyboard::Backspace && !stepDraft.empty())
-                    stepDraft.pop_back();
+                    finishRoundEdit(event.key.code == sf::Keyboard::Enter);
+                else if (event.key.code == sf::Keyboard::Backspace && !roundDraft.empty())
+                    roundDraft.pop_back();
                 else if (event.key.code == sf::Keyboard::A && event.key.control)
-                    stepDraft.clear();
+                    roundDraft.clear();
                 break;
             }
             if (triangleSliderFocused && (event.key.code == sf::Keyboard::Left || event.key.code == sf::Keyboard::Right)) {
@@ -324,18 +328,18 @@ void Window::pump(Layout const& layout) {
 void Window::click(Layout const& layout, XY mouse) {
     triangleSliderFocused = active && layout.triangles.contains(mouse);
     if (triangleSliderFocused) {
-        finishStepEdit(true);
+        finishRoundEdit(true);
         dragging = Slider::triangles;
         dragSlider(layout, mouse.x);
         return;
     }
-    if (active && buffered && layout.stepInput.contains(mouse)) {
-        if (!editingSteps)
-            stepDraft.clear();
-        editingSteps = true;
+    if (active && buffered && layout.roundsInput.contains(mouse)) {
+        if (!editingRounds)
+            roundDraft.clear();
+        editingRounds = true;
         return;
     }
-    finishStepEdit(true);
+    finishRoundEdit(true);
     auto importRect = active || !cards.empty() ? layout.import : layout.emptyImport;
     if (importRect.contains(mouse)) {
         import();
@@ -349,9 +353,14 @@ void Window::click(Layout const& layout, XY mouse) {
         if (layout.play.contains(mouse)) {
             paused = !paused;
             setPace();
-        } else if (layout.liveMode.contains(mouse) || layout.bufferedMode.contains(mouse)) {
-            buffered = layout.bufferedMode.contains(mouse);
+        } else if (layout.liveMode.contains(mouse) || layout.sequenceMode.contains(mouse)) {
+            buffered = layout.sequenceMode.contains(mouse);
             setPace();
+        } else if (buffered && layout.fewerRounds.contains(mouse) && roundsPerUpdate > 1) {
+            setRoundsPerUpdate(roundsPerUpdate - 1);
+        } else if (buffered && layout.moreRounds.contains(mouse) &&
+                   roundsPerUpdate < std::numeric_limits<unsigned>::max()) {
+            setRoundsPerUpdate(roundsPerUpdate + 1);
         } else if (layout.full.contains(mouse)) {
             fullImage = !fullImage;
             select(*active);
@@ -405,24 +414,29 @@ void Window::setTriangleLimit(i32 value) {
     }
 }
 
-void Window::finishStepEdit(bool apply) {
-    if (!editingSteps)
+void Window::finishRoundEdit(bool apply) {
+    if (!editingRounds)
         return;
-    editingSteps = false;
-    if (!apply || stepDraft.empty())
+    editingRounds = false;
+    if (!apply || roundDraft.empty())
         return;
     unsigned value = 0;
-    auto end = stepDraft.data() + stepDraft.size();
-    auto parsed = std::from_chars(stepDraft.data(), end, value);
-    if (parsed.ec == std::errc{} && parsed.ptr == end) {
-        steps = std::max(value, 1u);
+    auto end = roundDraft.data() + roundDraft.size();
+    auto parsed = std::from_chars(roundDraft.data(), end, value);
+    if (parsed.ec == std::errc{} && parsed.ptr == end)
+        setRoundsPerUpdate(std::max(value, 1u));
+}
+
+void Window::setRoundsPerUpdate(unsigned value) {
+    if (roundsPerUpdate != value) {
+        roundsPerUpdate = value;
         setPace();
     }
 }
 
 void Window::setPace() {
     auto roundsPerSecond = unlimited ? 0u : unsigned(std::lround(std::exp2(10.f * searchSpeed)));
-    session.pace(paused, roundsPerSecond, buffered ? steps : 0u);
+    session.pace(paused, roundsPerSecond, buffered ? roundsPerUpdate : 0u);
 }
 
 void Window::import() {
@@ -651,7 +665,7 @@ void Window::paintControls(Layout const& layout) {
         return;
     auto mouse = XY(sf::Mouse::getPosition(window));
     auto modes = layout.liveMode;
-    modes.width += layout.bufferedMode.width;
+    modes.width += layout.sequenceMode.width;
     rounded(modes, 8, button);
     auto drawMode = [&](Rect r, char const* name, bool selected) {
         if (selected || r.contains(mouse))
@@ -659,16 +673,27 @@ void Window::paintControls(Layout const& layout) {
         centered(name, r, 13, selected ? accentText : text, true);
     };
     drawMode(layout.liveMode, "Live", !buffered);
-    drawMode(layout.bufferedMode, "Buffered", buffered);
+    drawMode(layout.sequenceMode, "Sequence", buffered);
 
     if (buffered) {
-        auto input = layout.stepInput;
-        label("Steps", {input.left - 42, input.top + 13}, 12, text, true);
-        rounded(input, 7, editingSteps ? accent : input.contains(mouse) ? hovered : button);
-        if (editingSteps)
-            rounded(inset(input, 1), 6, button);
-        auto value = editingSteps && !stepDraft.empty() ? stepDraft : std::to_string(steps);
-        centered(value, input, 13, editingSteps && stepDraft.empty() ? muted : text, true);
+        auto input = layout.roundsInput;
+        Rect stepper{layout.fewerRounds.left, input.top,
+                     layout.fewerRounds.width + input.width + layout.moreRounds.width, input.height};
+        centered("Rounds per update", {stepper.left, 5, stepper.width, 14}, 11, muted, true);
+        rounded(stepper, 7, button);
+        auto drawButton = [&](Rect r, char const* symbol, bool enabled) {
+            if (enabled && r.contains(mouse))
+                rounded(inset(r, 2), 5, hovered);
+            centered(symbol, r, 14, enabled ? text : muted, true);
+        };
+        drawButton(layout.fewerRounds, "-", roundsPerUpdate > 1);
+        drawButton(layout.moreRounds, "+", roundsPerUpdate < std::numeric_limits<unsigned>::max());
+        auto field = inset(input, 2);
+        rounded(field, 5, editingRounds ? accent : input.contains(mouse) ? hovered : background);
+        if (editingRounds)
+            rounded(inset(field, 1), 4, background);
+        auto value = editingRounds && !roundDraft.empty() ? roundDraft : std::to_string(roundsPerUpdate);
+        centered(value, input, 13, editingRounds && roundDraft.empty() ? muted : text, true);
     }
 
     auto play = layout.play;
