@@ -199,7 +199,7 @@ private:
 };
 
 Window::Window(char const* initialImage, EngineFactory createEngine)
-    : session(createEngine), animation(globalCfg.maxTriangles) {
+    : session(createEngine, globalCfg.reuseLayers), animation(globalCfg.maxTriangles) {
     loadFont(regular, false);
     loadFont(heading, true);
     auto desktop = sf::VideoMode::getDesktopMode();

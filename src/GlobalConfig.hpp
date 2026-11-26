@@ -50,6 +50,7 @@ struct GlobalConfig {
     const char* fitnessEngine;
 
     bool breedDisabled;
+    bool reuseLayers = false;
     std::optional<SearchMode> searchMode;
     std::optional<u32> greedyBatch;
     std::optional<u32> pruneCost;

@@ -154,12 +154,12 @@ struct Run {
 
     bool canStep() const { return round == 0 || best.getWeightedFitness() != 0; }
 
-    void step(FitnessEngine& engine) {
+    void step(FitnessEngine& engine, bool reuseLayers) {
         auto previous = best.getWeightedFitness();
         auto count = best.size();
         ++round;
         if (previous != 0)
-            search.step(best, engine, round);
+            search.step(best, engine, round, reuseLayers);
         // Publish a fresh seed even if it already matches, unless reconfiguration sent it.
         changed |= (round == 1 && !waypoint) || previous != best.getWeightedFitness() || count != best.size();
     }
@@ -167,7 +167,8 @@ struct Run {
 
 } // namespace
 
-SearchSession::SearchSession(EngineFactory createEngine) : worker(&SearchSession::work, this, createEngine) {}
+SearchSession::SearchSession(EngineFactory createEngine, bool reuse)
+    : reuseLayers(reuse), worker(&SearchSession::work, this, createEngine) {}
 
 SearchSession::~SearchSession() {
     {
@@ -197,6 +198,10 @@ void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, bool useSequen
         sequence = useSequence;
     }
     wake.notify_one();
+}
+
+void SearchSession::setLayerReuse(bool reuse) {
+    reuseLayers.store(reuse, std::memory_order_relaxed);
 }
 
 std::optional<SearchSession::Update> SearchSession::takeUpdate(bool readyForNext) {
@@ -317,7 +322,7 @@ void SearchSession::work(EngineFactory createEngine) {
                                         .reconfigured = true};
                 }
             } else {
-                run->step(*engine);
+                run->step(*engine, reuseLayers.load(std::memory_order_relaxed));
             }
         } catch (std::exception const& error) {
             std::cerr << "genalgo: " << error.what() << '\n';

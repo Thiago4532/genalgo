@@ -6,6 +6,7 @@
 #include "LayerFit.hpp"
 #include "PoorProfiler.hpp"
 #include "SoftTriangle.hpp"
+#include "defer.hpp"
 #include "globalRNG.hpp"
 #include <algorithm>
 #include <array>
@@ -137,6 +138,51 @@ bool better(Individual const& lhs, Individual const& rhs) {
     if (lhs.getWeightedFitness() == rhs.getWeightedFitness())
         return lhs.size() < rhs.size();
     return lhs.getWeightedFitness() < rhs.getWeightedFitness();
+}
+
+f64 fractionInside(Triangle const& triangle, PixelBounds frame) {
+    auto bounds = TriangleCoverage(triangle).bounds;
+    if (bounds.intersect(frame).empty())
+        return 0;
+    if (bounds.left >= frame.left && bounds.right <= frame.right &&
+        bounds.top >= frame.top && bounds.bottom <= frame.bottom)
+        return 1;
+
+    using Vertex = Point<f64>;
+    std::array<Vertex, 8> polygon{Vertex(triangle.a.x, triangle.a.y), Vertex(triangle.b.x, triangle.b.y),
+                                  Vertex(triangle.c.x, triangle.c.y)};
+    std::size_t count = 3;
+    auto clip = [&](f64 Vertex::*axis, f64 boundary, f64 direction) {
+        if (count == 0)
+            return;
+        std::array<Vertex, 8> next;
+        std::size_t size = 0;
+        auto from = polygon[count - 1];
+        for (std::size_t i = 0; i < count; ++i) {
+            auto to = polygon[i];
+            auto a = (from.*axis - boundary) * direction;
+            auto b = (to.*axis - boundary) * direction;
+            if ((a < 0 && b > 0) || (a > 0 && b < 0))
+                next[size++] = from + (to - from) * (a / (a - b));
+            if (b >= 0)
+                next[size++] = to;
+            from = to;
+        }
+        std::copy_n(next.begin(), size, polygon.begin());
+        count = size;
+    };
+    clip(&Vertex::x, frame.left - .5, 1);
+    clip(&Vertex::x, frame.right + .5, -1);
+    clip(&Vertex::y, frame.top - .5, 1);
+    clip(&Vertex::y, frame.bottom + .5, -1);
+
+    f64 twiceArea = 0;
+    for (std::size_t i = 2; i < count; ++i) {
+        auto a = polygon[i - 1] - polygon[0];
+        auto b = polygon[i] - polygon[0];
+        twiceArea += a.x * b.y - a.y * b.x;
+    }
+    return std::clamp(std::abs(twiceArea) / f64(triangle.area()), 0.0, 1.0);
 }
 
 struct RemovedLayers {
@@ -494,8 +540,34 @@ void GreedySearch::proposePrunes(Individual const& current, i32 count) {
     }
 }
 
+i32 GreedySearch::pickLayerToReuse(Individual const& current) const {
+    ProfilerGuard stage("adaptive:reuse-rank", "Find underused layers");
+    std::vector<LayerVisibility> visibility(current.size());
+    auto priorities = layerRemovalDeltas(image, target, canvas, current, visibility);
+    // A full layer's waste costs the current mean error of two sampled pixels.
+    // The exact fitness evaluates any removal or reuse proposed from this ranking.
+    auto penalty = 2 * std::accumulate(tileErrors.begin(), tileErrors.end(), 0.0) / (f64(width) * height);
+    for (i32 i = 0; i < current.size(); ++i) {
+        auto const& seen = visibility[i];
+        auto transmission = seen.samples ? seen.transmission / seen.samples : 1.0;
+        auto visible = current[i].color.a ? fractionInside(current[i], frame) * transmission : 0.0;
+        priorities[i] -= penalty * (1 - visible);
+    }
+    // Vary the pick so an underused layer that is hard to relocate cannot block the others.
+    std::vector<i32> order(current.size());
+    std::iota(order.begin(), order.end(), 0);
+    auto end = order.begin() + std::min(4, current.size());
+    std::partial_sort(order.begin(), end, order.end(), [&](i32 a, i32 b) { return priorities[a] < priorities[b]; });
+    auto comparable = std::find_if(order.begin() + 1, end, [&](i32 index) {
+        return priorities[index] > priorities[order.front()] + penalty;
+    });
+    if (comparable == order.begin() + 1 || std::bernoulli_distribution(.65)(globalRNG))
+        return order.front();
+    return order[randomI32(0, comparable - order.begin() - 1)];
+}
+
 void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_distribution<i32>& picker,
-                                   i32 count, bool regional) {
+                                   i32 count, bool regional, std::optional<i32> reuse) {
     i32 tile = picker(globalRNG);
     i32 left = (tile % tilesWide) * tileSide;
     i32 top = (tile / tilesWide) * tileSide;
@@ -506,15 +578,17 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
             if (!TriangleCoverage(current[i]).bounds.intersect(region).empty())
                 nearby.push_back(i);
     }
-    if (nearby.empty()) {
+    if (!reuse && nearby.empty()) {
         nearby.resize(current.size());
         std::iota(nearby.begin(), nearby.end(), 0);
     }
 
-    i32 removeCount = regional ? randomI32(1, std::min<i32>(3, nearby.size())) : 1;
+    i32 removeCount = regional && !reuse ? randomI32(1, std::min<i32>(3, nearby.size())) : 1;
     std::array<i32, 3> removed;
     auto area = [&](i32 index) { return f64(current[index].area()) * current[index].color.a; };
-    for (i32 i = 0; i < removeCount; ++i) {
+    if (reuse)
+        removed[0] = *reuse;
+    for (i32 i = 0; !reuse && i < removeCount; ++i) {
         i32 chosen = randomI32(i, nearby.size() - 1);
         i32 sampleCount = regional ? 2 : 8;
         for (i32 sample = 1; sample < sampleCount; ++sample) {
@@ -526,6 +600,10 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
         removed[i] = nearby[i];
     }
     auto [kept, removedPixels] = withoutLayers(current, std::span(removed).first(removeCount));
+    if (reuse && count > 1) {
+        addCandidate(kept, removedPixels);
+        --count;
+    }
     auto dirty = removedPixels.extent().intersect(frame);
 
     // Rendering the removed layers' rectangle once is enough for this whole batch.
@@ -543,8 +621,9 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
         i32 focus = regional ? tile : picker(globalRNG);
         for (i32 i = 0; i < removeCount; ++i) {
             // Try the missing geometry as well as different shapes aimed at the error.
-            Triangle triangle = count > 1 && (trial + i) % 5 == 0
-                ? current[removed[i]] : proposeTriangle(focus, current.size());
+            Triangle triangle = count > 1 && (trial + i) % 5 == 0 ? current[removed[i]] :
+                reuse && trial % 3 == 0 ? proposeFromResidual(focus, current.size()) :
+                proposeTriangle(focus, current.size(), reuse && trial % 3 == 1);
             triangle.color = {};
             // Old checkpoint vertices can extend outside the frame.
             auto pixels = [&](i32 x, i32 y) {
@@ -556,6 +635,8 @@ void GreedySearch::proposeRebuilds(Individual const& current, std::discrete_dist
             };
             fitColor(triangle, pixels);
             if (triangle.color.a) {
+                if (reuse)
+                    triangle.layerId = current[*reuse].layerId;
                 added.emplace_back(triangle);
                 changed.add(added.back().bounds);
                 candidate.push_back(triangle);
@@ -1011,7 +1092,7 @@ void GreedySearch::refitAllColors(Individual& current, FitnessEngine& engine) {
         acceptScored(current, engine, 0);
 }
 
-void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
+void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round, bool reuseLayers) {
     prepare(current, engine);
     auto& candidates = proposals.getIndividuals();
     bool canPrune = allowPruning && current.size() > 0;
@@ -1057,6 +1138,16 @@ void GreedySearch::step(Individual& current, FitnessEngine& engine, i64 round) {
                 dirty.add(TriangleCoverage(candidate[index]).bounds);
                 addCandidate(std::move(candidate), dirty);
             }
+        }
+        if (reuseLayers && atLimit && canDraw && current.size() > 1 && batchSize > roundBatch &&
+            round % 3 == 0 && (round / 3) % 3 != 0) {
+            ProfilerGuard stage("adaptive:reuse", "Retarget underused layers");
+            // Keep the regular proposal stream intact when none of these alternatives wins.
+            auto savedRng = globalRNG;
+            defer { globalRNG = savedRng; };
+            auto focus = pickResidualTiles();
+            auto count = std::min({16, batchSize - roundBatch, std::max(2, batchSize / 4)});
+            proposeRebuilds(current, focus, count, false, pickLayerToReuse(current));
         }
     }
 

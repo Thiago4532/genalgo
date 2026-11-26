@@ -98,10 +98,29 @@ int main() {
         std::fprintf(stderr, "RGBA fit ignored its opacity floor\n");
         return 1;
     }
-    auto deltas = layerRemovalDeltas(image, target, canvas, drawing);
+    std::vector<LayerVisibility> visibility(drawing.size());
+    auto deltas = layerRemovalDeltas(image, target, canvas, drawing, visibility);
     for (i32 i = 0; i < drawing.size(); ++i) {
         auto without = squaredError(image, render(drawing, i), target);
         if (!near(without - oldError, deltas[i]))
             return 1;
+    }
+
+    Individual stack;
+    auto covered = Triangle{{0, 0}, {8, 0}, {0, 8}, {255, 0, 0, 255}};
+    auto cover = covered;
+    cover.color = {0, 255, 0, 255};
+    stack.push_back(covered);
+    stack.push_back(cover);
+    stack.push_back({{-20, -12}, {-14, -18}, {-17, -1}, {255, 0, 0, 255}});
+    stack.push_back({{-4, 7}, {3, 9}, {-1, 15}, {0, 80, 255, 128}});
+    auto final = render(stack);
+    visibility.assign(stack.size(), {});
+    deltas = layerRemovalDeltas(image, target, final, stack, visibility);
+    if (visibility[0].samples == 0 || visibility[0].transmission != 0 || deltas[0] != 0 ||
+        visibility[1].transmission == 0 || visibility[2].samples != 0 || deltas[2] != 0 ||
+        visibility[3].transmission == 0) {
+        std::fprintf(stderr, "Layer visibility did not distinguish covered layers and clipped geometry\n");
+        return 1;
     }
 }

@@ -46,6 +46,8 @@ Replace `192.168.1.10` with the machine's local IP and open that address on port
 
 `--dev` reloads browser files as they change and keeps the search running. The web server uses CUDA by default. Pass `--engine MT` or `--engine ST` to search on the CPU.
 
+**Reuse triangles** tries moving low-contribution layers to areas with more error once the drawing reaches its triangle limit. Covered layers and geometry outside the target frame get priority. The fitness still scores each proposal, and reused triangles keep their identities during animation. This is on by default in the browser. Pass `--reuse-layers` to enable it in the desktop Studio or an adaptive CLI run.
+
 ## Run
 
 ```sh

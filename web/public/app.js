@@ -7,7 +7,7 @@ document.documentElement.classList.toggle('spectator', readOnly);
 if (readOnly) document.querySelector('.watch-link').hidden = true;
 
 const ranges = ['triangles', 'motion', 'search', 'opacity'];
-const actions = ['play', 'live', 'sequence', 'full', ...ranges];
+const actions = ['play', 'live', 'sequence', 'full', 'reuse', ...ranges];
 const pending = new Map();
 let socket, state;
 let connected = false;
@@ -93,6 +93,8 @@ function sync() {
   element('layers').textContent = active ? `${state.count} / ${state.triangles} triangles` : '';
   if (!uploads) element('notice').textContent = state.notice;
   element('full').checked = Boolean(state.full);
+  element('reuse-row').hidden = state.reuse === undefined;
+  element('reuse').checked = Boolean(state.reuse);
   element('live').setAttribute('aria-pressed', String(!state.sequence));
   element('sequence').setAttribute('aria-pressed', String(Boolean(state.sequence)));
   element('play').toggleAttribute('data-paused', Boolean(state.paused));
@@ -166,6 +168,7 @@ element('play').addEventListener('click', () => send('pause', state.paused ? 0 :
 element('live').addEventListener('click', () => send('sequence', 0));
 element('sequence').addEventListener('click', () => send('sequence', 1));
 element('full').addEventListener('change', (event) => send('full', Number(event.target.checked)));
+element('reuse').addEventListener('change', (event) => send('reuse', Number(event.target.checked)));
 document.addEventListener('keydown', (event) => {
   if (event.code === 'Space' && (event.target === document.body || event.target === element('art')) &&
       !element('play').disabled && !event.repeat) {

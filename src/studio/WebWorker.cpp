@@ -61,7 +61,7 @@ void sendPacket(char type, std::string_view bytes) {
 class Worker {
 public:
     Worker(char const* initialImage, EngineFactory createEngine)
-        : animation(globalCfg.maxTriangles), session(createEngine), images(gallery.saved()) {
+        : animation(globalCfg.maxTriangles), session(createEngine, true), images(gallery.saved()) {
         if (initialImage)
             gallery.add({fs::path(initialImage)});
         else if (!images.empty())
@@ -143,6 +143,9 @@ private:
             session.pace(paused, searchSpeed, sequence);
         } else if (cmd.name == "motion") {
             motion = cmd.number(0, 100);
+        } else if (cmd.name == "reuse") {
+            reuse = cmd.number(0, 1);
+            session.setLayerReuse(reuse);
         }
         publishState();
     }
@@ -227,6 +230,7 @@ private:
                 .add("triangles", triangleLimit).add("maxTriangles", sliderMax)
                 .add("motion", motion).add("opacity", opacity).add("search", searchSpeed)
                 .add("paused", int(paused)).add("sequence", int(sequence)).add("full", int(full))
+                .add("reuse", int(reuse))
                 .add("images", [&](JSONSerializerState& json) {
                     auto list = json.serialize_array();
                     for (auto const& image : images) {
@@ -280,6 +284,7 @@ private:
     int motion = 55, opacity = 20;
     unsigned searchSpeed = 0;
     bool paused = false, sequence = false, full = false;
+    bool reuse = true;
 };
 
 } // namespace

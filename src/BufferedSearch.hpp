@@ -27,7 +27,7 @@ public:
     static BufferedState start(Individual& best, i32 limit, bool adaptive, bool refineFirst = false);
     static void validate(BufferedState const& state, i32 limit, bool adaptive);
 
-    void step(Individual& best, FitnessEngine& engine, i64 round);
+    void step(Individual& best, FitnessEngine& engine, i64 round, bool reuseLayers = false);
     Population const& getCandidates() const { return search.getCandidates(); }
     char const* phaseName() const;
 

@@ -38,6 +38,15 @@ std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> t
                                     std::span<Vec3f const> canvas, Individual const& drawing);
 std::vector<f64> layerRemovalDeltas(Image const& image, Individual const& drawing);
 
+struct LayerVisibility {
+    f64 transmission = 0;
+    i32 samples = 0;
+};
+
+std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> target,
+                                    std::span<Vec3f const> canvas, Individual const& drawing,
+                                    std::span<LayerVisibility> visibility);
+
 GA_NAMESPACE_END
 
 #endif

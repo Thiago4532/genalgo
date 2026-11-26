@@ -356,6 +356,30 @@ def buffered_color_refit_test(root, engine):
     assert "Best individual: 2 0.00" in out
 
 
+def adaptive_layer_reuse_test(root, engine):
+    width = height = 32
+    color = (30, 180, 90)
+    image = image_file(root / "reuse.ppm", width, height, [
+        color if x + y <= 31 else (210, 40, 140)
+        for y in range(height) for x in range(width)
+    ])
+    visible = triangle((0, 0), (31, 0), (0, 31), (*color, 255))
+    covered = {**visible, "color": dict(zip("rgba", (255, 0, 0, 255)))}
+    outside = triangle((-42, -3), (-10, 32), (-8, -14), (255, 0, 0, 255))
+
+    for unused in (covered, outside):
+        drawing = [unused, visible]
+        saved = checkpoint(root / "reuse.json", [drawing], width, height)
+        data = json.loads(saved.read_text())
+        data.update(generation=3, search="greedy-adaptive-cached", maxTriangles=2, greedyBatch=64,
+                    buffered=dict(draft=drawing, phase=3, remaining=156))
+        saved.write_text(json.dumps(data))
+        result = root / "reused.json"
+        run(image, "-gi", saved, "--seed", 173, "--reuse-layers", "--generations", 1, "-go", result, engine=engine)
+        best = json.loads(result.read_text())["population"][0]
+        assert len(best) <= 2 and visible in best and unused not in best, (engine, unused, best)
+
+
 EXE = str(Path(sys.argv[1]).resolve())
 ENGINES = ["CUDA"] if "--cuda" in sys.argv[2:] else ["ST", "MT"]
 with TemporaryDirectory(prefix="genalgo-test-") as temp:
@@ -373,3 +397,4 @@ with TemporaryDirectory(prefix="genalgo-test-") as temp:
     for mode in ("greedy-buffered", "greedy-adaptive", "greedy-adaptive-cached"):
         buffered_search_test(root, ENGINES[0], mode)
     buffered_color_refit_test(root, ENGINES[0])
+    adaptive_layer_reuse_test(root, ENGINES[0])

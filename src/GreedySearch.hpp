@@ -18,7 +18,7 @@ public:
                  bool useGradient, bool allowPruning, bool cacheFitness = false, u32* nextLayerId = nullptr,
                  u8 minimumOpacity = 0);
 
-    void step(Individual& current, FitnessEngine& engine, i64 round);
+    void step(Individual& current, FitnessEngine& engine, i64 round, bool reuseLayers = false);
     void grow(Individual& current, FitnessEngine& engine);
     void growFitted(Individual& current, FitnessEngine& engine);
     void polishLayers(Individual& current, FitnessEngine& engine);
@@ -39,8 +39,9 @@ private:
     void proposeAddition(Individual const& current, std::discrete_distribution<i32>& picker, i32 trial);
     void proposeColorRefits(Individual const& current, i32 count);
     void proposePrunes(Individual const& current, i32 count);
+    i32 pickLayerToReuse(Individual const& current) const;
     void proposeRebuilds(Individual const& current, std::discrete_distribution<i32>& picker,
-                         i32 count, bool regional);
+                         i32 count, bool regional, std::optional<i32> reuse = {});
     void proposeGradientSteps(Individual const& current, i32 count);
     void refineTriangle(Triangle& triangle, bool atLimit) const;
     void addCandidate(Individual candidate, PixelChanges dirty, bool appended = false);

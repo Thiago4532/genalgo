@@ -2,6 +2,7 @@
 
 #include "Drawing.hpp"
 #include "Studio.hpp"
+#include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <mutex>
@@ -26,12 +27,13 @@ public:
         bool appearanceOnly = false;
     };
 
-    explicit SearchSession(EngineFactory createEngine);
+    explicit SearchSession(EngineFactory createEngine, bool reuse = false);
     ~SearchSession();
 
     void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
               DrawingLimits limits, bool reconfigured = false);
     void pace(bool pause, unsigned maxRoundsPerSecond, bool sequence);
+    void setLayerReuse(bool reuse);
     std::optional<Update> takeUpdate(bool readyForNext);
 
 private:
@@ -55,6 +57,7 @@ private:
     bool paused = false;
     unsigned speed = 0;
     bool sequence = false;
+    std::atomic<bool> reuseLayers;
     std::thread worker;
 };
 

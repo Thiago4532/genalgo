@@ -46,6 +46,7 @@ static ConfigResult print_usage(bool in_help = false) {
                       "                           greedy-adaptive, or greedy-adaptive-cached\n");
     std::fprintf(out, "  --greedy-batch <n>       Maximum proposals per greedy batch (default = %u)\n", GlobalConfig::defaultGreedyBatch);
     std::fprintf(out, "  --prune-cost <ppm>      Cost per triangle relative to blank-image error (greedy only, 0 = off)\n");
+    std::fprintf(out, "  --reuse-layers          Retarget low-contribution triangles (adaptive search)\n");
     std::fprintf(out, "  --max-triangles <n>      Triangle limit per drawing (default = %u)\n",
                  GlobalConfig::defaultMaxTriangles);
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
@@ -105,6 +106,7 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     pruneCost.reset();
     requestedMaxTriangles.reset();
     breedDisabled = false;
+    reuseLayers = false;
     studio = false;
     studioWorker = false;
     studioInput = nullptr;
@@ -214,6 +216,8 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
             studio = true;
         } else if (is_lopt(arg, "studio-worker")) {
             studio = studioWorker = true;
+        } else if (is_lopt(arg, "reuse-layers")) {
+            reuseLayers = true;
         } else if (is_lopt(arg, "no-breed")) {
             breedDisabled = true;
         } else if (is_opt(arg, "h", "help")) {

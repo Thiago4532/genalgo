@@ -71,7 +71,7 @@ char const* BufferedSearch::phaseName() const {
     return "?";
 }
 
-void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round) {
+void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round, bool reuseLayers) {
     // The exported drawing can be different from the one being compressed.
     if (!std::isfinite(best.getWeightedFitness())) {
         std::vector<Individual> candidates{best};
@@ -123,7 +123,7 @@ void BufferedSearch::step(Individual& best, FitnessEngine& engine, i64 round) {
         else if (adaptive && state.remaining % 4 != 0 && state.draft.size() >= limit)
             search.polishLayers(state.draft, engine);
         else
-            search.step(state.draft, engine, round);
+            search.step(state.draft, engine, round, adaptive && reuseLayers);
         --state.remaining;
         if (adaptive && state.remaining == refinementRounds - 48 &&
             state.draft.getWeightedFitness() > 1.006 * best.getWeightedFitness()) {

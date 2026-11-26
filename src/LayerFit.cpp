@@ -138,8 +138,9 @@ f64 LayerFit::errorDelta(Triangle const& triangle) const {
     return sum(triangle).errorDelta(triangle.color);
 }
 
-template <typename Residual>
-static std::vector<f64> removalDeltas(Image const& image, Individual const& drawing, Residual residualAt) {
+template <bool TrackVisibility = false, typename Residual>
+static std::vector<f64> removalDeltas(Image const& image, Individual const& drawing, Residual residualAt,
+                                     std::span<LayerVisibility> visibility = {}) {
     constexpr i32 tileSide = 8;
     constexpr i32 tilePixels = tileSide * tileSide;
     i32 width = image.getWidth();
@@ -211,12 +212,17 @@ static std::vector<f64> removalDeltas(Image const& image, Individual const& draw
                 auto const& layer = layers[hit.index];
                 auto below = under.get() + std::size_t(i) * tilePixels;
                 f64 error = 0;
+                LayerVisibility seen;
                 for (i32 s = 0; s < hit.spanCount; ++s) {
                     auto [row, first, last] = hit.spans[s];
                     i32 imageRow = (y + row * stride) * width;
                     for (i32 col = first; col <= last; ++col) {
                         i32 p = row * tileSide + col;
                         f32 visible = transmission[p];
+                        if constexpr (TrackVisibility) {
+                            seen.transmission += visible;
+                            ++seen.samples;
+                        }
                         if (visible == 0)
                             continue;
                         i32 src = imageRow + x + col * stride;
@@ -231,6 +237,10 @@ static std::vector<f64> removalDeltas(Image const& image, Individual const& draw
                     }
                 }
                 deltas[hit.index] += error;
+                if constexpr (TrackVisibility) {
+                    visibility[hit.index].transmission += seen.transmission;
+                    visibility[hit.index].samples += seen.samples;
+                }
             }
         }
     }
@@ -240,6 +250,13 @@ static std::vector<f64> removalDeltas(Image const& image, Individual const& draw
 std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> target,
                                    std::span<Vec3f const> canvas, Individual const& drawing) {
     return removalDeltas(image, drawing, [&](i32 pixel, Vec3f) { return canvas[pixel] - target[pixel]; });
+}
+
+std::vector<f64> layerRemovalDeltas(Image const& image, std::span<Vec3f const> target,
+                                   std::span<Vec3f const> canvas, Individual const& drawing,
+                                   std::span<LayerVisibility> visibility) {
+    return removalDeltas<true>(image, drawing, [&](i32 pixel, Vec3f) { return canvas[pixel] - target[pixel]; },
+                               visibility);
 }
 
 std::vector<f64> layerRemovalDeltas(Image const& image, Individual const& drawing) {

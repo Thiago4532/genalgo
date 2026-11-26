@@ -194,6 +194,8 @@ int main() {
         throw std::runtime_error("--greedy-batch requires a greedy search mode");
     if (!greedyMode && globalCfg.pruneCost)
         throw std::runtime_error("--prune-cost requires a greedy search mode");
+    if (globalCfg.reuseLayers && !usesAdaptiveSearch(searchMode))
+        throw std::runtime_error("--reuse-layers requires an adaptive search mode");
 
     u32 pruneCost = globalCfg.pruneCost.value_or(0);
     std::optional<GreedySearch> greedy;
@@ -260,7 +262,7 @@ int main() {
 
         profiler.start("evaluation", engineName);
         if (buffered)
-            buffered->step(pop.getIndividuals().front(), *engine, nGen);
+            buffered->step(pop.getIndividuals().front(), *engine, nGen, globalCfg.reuseLayers);
         else if (greedy)
             greedy->step(pop.getIndividuals().front(), *engine, nGen);
         else

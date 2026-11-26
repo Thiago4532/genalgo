@@ -48,6 +48,7 @@ const controls = {
   pause: () => [0, 1],
   sequence: () => [0, 1],
   full: () => [0, 1],
+  reuse: () => [0, 1],
 };
 
 function command(name, value) {
@@ -211,9 +212,14 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 let reloadTimer;
+let reloadPage = false;
 const watcher = options.dev && watch(publicDirectory, (event, filename) => {
+  reloadPage ||= filename !== 'style.css';
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => broadcast(JSON.stringify({ type: filename === 'style.css' ? 'style' : 'reload' })), 100);
+  reloadTimer = setTimeout(() => {
+    broadcast(JSON.stringify({ type: reloadPage ? 'reload' : 'style' }));
+    reloadPage = false;
+  }, 100);
 });
 let stopping = false;
 function unavailable(error) {
