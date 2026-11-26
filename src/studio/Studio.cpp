@@ -37,6 +37,7 @@ const sf::Color errorTone(252, 187, 156);
 constexpr unsigned minWidth = 760, minHeight = 520;
 constexpr unsigned defaultRoundsPerUpdate = 32;
 constexpr i32 defaultTriangleSliderMax = 1000;
+constexpr i32 defaultOpacityPercent = 20;
 static_assert(defaultTriangleSliderMax <= GlobalConfig::maxSupportedTriangles);
 constexpr std::size_t maxRoundDigits = std::numeric_limits<unsigned>::digits10 + 1;
 constexpr f32 gap = 10;
@@ -46,7 +47,7 @@ struct Layout {
     f32 side;
     Rect canvas, gallery, import, emptyImport, play, liveMode, sequenceMode;
     Rect roundsInput, fewerRounds, moreRounds;
-    Rect full, search, unlimited, motion, triangles;
+    Rect full, search, unlimited, motion, triangles, opacity;
 
     explicit Layout(sf::Vector2u size) : width(size.x), height(size.y), side(std::clamp(width * .245f, 214.f, 316.f)) {
         f32 main = width - side;
@@ -60,7 +61,7 @@ struct Layout {
         moreRounds = {roundsInput.left + roundsInput.width, roundsInput.top, 25, roundsInput.height};
         import = {main + 18, 63, side - 36, 38};
         emptyImport = {canvas.left + (canvas.width - 168) / 2, canvas.top + (canvas.height - 42) / 2, 168, 42};
-        gallery = {main + 18, 120, side - 40, height - 213};
+        gallery = {main + 18, 120, side - 40, height - 275};
 
         f32 controls = height - 83;
         f32 sliderWidth = std::min(232.f, (main - 2 * edge - 183) / 2);
@@ -69,6 +70,7 @@ struct Layout {
         motion = {edge + sliderWidth + 26, controls, sliderWidth, 62};
         full = {main - edge - 128, controls + 15, 128, 38};
         triangles = {main + 18, controls, side - 36, 62};
+        opacity = {triangles.left, controls - 62, triangles.width, triangles.height};
     }
 
     f32 cardWidth() const { return (gallery.width - gap) / 2; }
@@ -148,14 +150,15 @@ public:
     int loop();
 
 private:
-    enum class Slider { none, search, motion, triangles };
+    enum class Slider { none, search, motion, triangles, opacity };
 
     void pump(Layout const& layout);
     void click(Layout const& layout, XY mouse);
     void dragSlider(Layout const& layout, f32 x);
-    void applyTriangleDrag();
+    void applyDrawingDrag();
     void finishDrag();
     void setTriangleLimit(i32 value);
+    void setMinOpacity(i32 percent);
     void finishRoundEdit(bool apply);
     void setRoundsPerUpdate(unsigned value);
     void setPace();
@@ -193,6 +196,8 @@ private:
     unsigned roundsPerUpdate = defaultRoundsPerUpdate;
     const i32 triangleSliderMax = std::max(defaultTriangleSliderMax, globalCfg.maxTriangles);
     i32 triangleLimit = globalCfg.maxTriangles, triangleSliderValue = triangleLimit;
+    i32 opacityPercent = defaultOpacityPercent, opacitySliderValue = opacityPercent;
+    i32 appliedOpacityPercent = opacityPercent;
     f32 targetAspect = 0, viewAspect = 1, scroll = 0;
     f32 searchSpeed = .56f, motionSpeed = .55f;
     bool fullImage = false, unlimited = true, paused = false, failed = false;
@@ -202,7 +207,7 @@ private:
     Slider dragging = Slider::none;
     sf::String notification;
     sf::Clock notificationAge;
-    sf::Clock triangleUpdateAge;
+    sf::Clock drawingUpdateAge;
 };
 
 Window::Window(char const* initialImage, EngineFactory createEngine)
@@ -244,7 +249,7 @@ int Window::loop() {
             placeDrawing();
         }
         collect();
-        applyTriangleDrag();
+        applyDrawingDrag();
         auto dt = std::min(.05f, tick.restart().asSeconds());
         animation.advance(dt, motionFrequency(motionSpeed));
         // Paint the completed drawing before collect can take the next one.
@@ -275,7 +280,7 @@ void Window::pump(Layout const& layout) {
             break;
         case sf::Event::MouseButtonReleased:
             if (event.mouseButton.button == sf::Mouse::Left) {
-                if (dragging == Slider::triangles)
+                if (dragging == Slider::triangles || dragging == Slider::opacity)
                     dragSlider(layout, event.mouseButton.x);
                 finishDrag();
             }
@@ -327,9 +332,9 @@ void Window::pump(Layout const& layout) {
 
 void Window::click(Layout const& layout, XY mouse) {
     triangleSliderFocused = active && layout.triangles.contains(mouse);
-    if (triangleSliderFocused) {
+    if (triangleSliderFocused || (active && layout.opacity.contains(mouse))) {
         finishRoundEdit(true);
-        dragging = Slider::triangles;
+        dragging = triangleSliderFocused ? Slider::triangles : Slider::opacity;
         dragSlider(layout, mouse.x);
         return;
     }
@@ -378,10 +383,19 @@ void Window::click(Layout const& layout, XY mouse) {
 }
 
 void Window::dragSlider(Layout const& layout, f32 x) {
-    auto rect = dragging == Slider::triangles ? layout.triangles : dragging == Slider::search ? layout.search : layout.motion;
+    auto rect = layout.motion;
+    switch (dragging) {
+    case Slider::triangles: rect = layout.triangles; break;
+    case Slider::opacity: rect = layout.opacity; break;
+    case Slider::search: rect = layout.search; break;
+    case Slider::motion: break;
+    case Slider::none: return;
+    }
     auto value = std::clamp((x - rect.left) / rect.width, 0.f, 1.f);
     if (dragging == Slider::triangles) {
         triangleSliderValue = 1 + i32(std::lround(value * (triangleSliderMax - 1)));
+    } else if (dragging == Slider::opacity) {
+        opacitySliderValue = i32(std::lround(100 * value));
     } else if (dragging == Slider::search) {
         searchSpeed = value;
         unlimited = false;
@@ -391,25 +405,42 @@ void Window::dragSlider(Layout const& layout, f32 x) {
     }
 }
 
-void Window::applyTriangleDrag() {
-    if (dragging != Slider::triangles || triangleSliderValue == triangleLimit)
+void Window::applyDrawingDrag() {
+    if (dragging != Slider::triangles && dragging != Slider::opacity)
         return;
-    // Keep one resize in flight while dragging so new pointer events cannot starve it.
-    bool waitingForResize = !failed && animation.capacity() != std::size_t(triangleLimit);
-    if (!waitingForResize && triangleUpdateAge.getElapsedTime() >= sf::milliseconds(60))
+    // Keep one change in flight while dragging so new pointer events cannot starve it.
+    bool waiting = !failed &&
+        (appliedOpacityPercent != opacityPercent || animation.capacity() != std::size_t(triangleLimit));
+    if (waiting || drawingUpdateAge.getElapsedTime() < sf::milliseconds(60))
+        return;
+    if (dragging == Slider::triangles)
         setTriangleLimit(triangleSliderValue);
+    else
+        setMinOpacity(opacitySliderValue);
 }
 
 void Window::finishDrag() {
-    if (std::exchange(dragging, Slider::none) == Slider::triangles)
+    auto slider = std::exchange(dragging, Slider::none);
+    if (slider == Slider::triangles)
         setTriangleLimit(triangleSliderValue);
+    else if (slider == Slider::opacity)
+        setMinOpacity(opacitySliderValue);
 }
 
 void Window::setTriangleLimit(i32 value) {
     triangleSliderValue = std::clamp(value, 1, triangleSliderMax);
     if (triangleLimit != triangleSliderValue && active) {
         triangleLimit = triangleSliderValue;
-        triangleUpdateAge.restart();
+        drawingUpdateAge.restart();
+        select(*active, /*freezeDrawing=*/false);
+    }
+}
+
+void Window::setMinOpacity(i32 percent) {
+    opacitySliderValue = std::clamp(percent, 0, 100);
+    if (opacityPercent != opacitySliderValue && active) {
+        opacityPercent = opacitySliderValue;
+        drawingUpdateAge.restart();
         select(*active, /*freezeDrawing=*/false);
     }
 }
@@ -474,7 +505,9 @@ void Window::collect() {
         } else if (update->best) {
             targetAspect = update->aspect;
             targetDrawing = std::move(update->best);
-            placeDrawing(update->limitChanged);
+            if (update->reconfigured)
+                appliedOpacityPercent = opacityPercent;
+            placeDrawing(update->reconfigured && animation.capacity() != std::size_t(triangleLimit));
         }
     }
 }
@@ -496,9 +529,10 @@ void Window::select(std::size_t index, bool freezeDrawing) {
     auto area = artworkArea(layout);
     viewAspect = area.width / area.height;
     auto const& card = cards[index];
-    bool limitChanged = animation.capacity() != std::size_t(triangleLimit);
+    bool reconfigured = animation.capacity() != std::size_t(triangleLimit) || appliedOpacityPercent != opacityPercent;
+    u8 minimumOpacity = std::max(1, (opacityPercent * 255 + 99) / 100);
     session.open(++revision, fullImage ? card.image.original : card.image.preview, std::move(visible), viewAspect,
-                 triangleLimit, limitChanged);
+                 {triangleLimit, minimumOpacity}, reconfigured);
 }
 
 void Window::placeDrawing(bool limitChanged) {
@@ -721,6 +755,10 @@ void Window::paintControls(Layout const& layout) {
     };
     slider(layout.search, "Search speed", unlimited ? 1.f : searchSpeed, !unlimited);
     slider(layout.motion, "Motion speed", motionSpeed, true);
+    auto opacity = layout.opacity;
+    slider(opacity, "Min opacity", opacitySliderValue / 100.f, true);
+    centered(std::to_string(opacitySliderValue) + "%", {opacity.left + opacity.width - 46, opacity.top, 46, 25},
+             13, text, true);
     slider(layout.triangles, "Triangles", f32(triangleSliderValue - 1) / (triangleSliderMax - 1), true);
     auto r = layout.triangles;
     centered(std::to_string(triangleSliderValue), {r.left + r.width - 46, r.top, 46, 25}, 13,

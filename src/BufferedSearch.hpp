@@ -21,7 +21,7 @@ struct BufferedState {
 class BufferedSearch {
 public:
     BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning,
-                   SearchMode mode, u32* nextLayerId = nullptr);
+                   SearchMode mode, u32* nextLayerId = nullptr, u8 minimumOpacity = 0);
 
     static i32 peakLimit(i32 limit);
     static BufferedState start(Individual& best, i32 limit, bool adaptive, bool refineFirst = false);

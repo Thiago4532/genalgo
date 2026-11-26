@@ -12,19 +12,24 @@ namespace genalgo::studio {
 
 class SearchSession {
 public:
+    struct DrawingLimits {
+        i32 triangles;
+        u8 minimumOpacity = 1;
+    };
+
     struct Update {
         u64 revision;
         std::optional<Drawing> best; // Vertices relative to the target image.
         f32 aspect = 0;
         bool failed = false;
-        bool limitChanged = false;
+        bool reconfigured = false;
     };
 
     explicit SearchSession(EngineFactory createEngine);
     ~SearchSession();
 
     void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
-              i32 triangleLimit, bool limitChanged = false);
+              DrawingLimits limits, bool reconfigured = false);
     // A zero batch size publishes live updates. A positive size buffers one batch ahead.
     void pace(bool pause, unsigned maxRoundsPerSecond, unsigned stepsPerUpdate);
     std::optional<Update> takeUpdate(bool animationFinished);
@@ -35,8 +40,8 @@ private:
         std::filesystem::path image;
         Drawing visible;
         f32 canvasAspect;
-        i32 triangleLimit;
-        bool limitChanged;
+        DrawingLimits limits;
+        bool reconfigured;
     };
 
     void work(EngineFactory createEngine);

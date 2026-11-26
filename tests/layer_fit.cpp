@@ -93,6 +93,11 @@ int main() {
                      result.color.toRGBA());
         return 1;
     }
+    LayerFit constrained(image, target, canvas, drawing, index, frame, 180);
+    if (constrained.fit(drawing[index]).color.a != 180) {
+        std::fprintf(stderr, "RGBA fit ignored its opacity floor\n");
+        return 1;
+    }
     auto deltas = layerRemovalDeltas(image, target, canvas, drawing);
     for (i32 i = 0; i < drawing.size(); ++i) {
         auto without = squaredError(image, render(drawing, i), target);

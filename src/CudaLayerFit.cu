@@ -117,7 +117,7 @@ __device__ LayerMoments sumWarp(LayerMoments total) {
 }
 
 __global__ void scoreAdditionShapes(Triangle const* input, LayerMoments const* samples, i32 stride,
-                                    i32 columns, i32 rows, RgbaFit* output) {
+                                    i32 columns, i32 rows, u8 minimumOpacity, RgbaFit* output) {
     auto candidate = input[blockIdx.x];
     auto point = [](Point<i32> p) { return make_int2(p.x, p.y); };
     int4 bounds;
@@ -152,7 +152,7 @@ __global__ void scoreAdditionShapes(Triangle const* input, LayerMoments const* s
         LayerMoments result{};
         for (auto const& warp : byWarp)
             add(result, warp);
-        output[blockIdx.x] = result.fit();
+        output[blockIdx.x] = result.fit(minimumOpacity);
     }
 }
 
@@ -173,7 +173,7 @@ CudaLayerFit::CudaLayerFit(Image const& image)
 }
 
 void CudaLayerFit::prepare(i32 layerCount, int4 const* bounds, TileTriangle<i32> const* layers,
-                           float4 const* target, std::size_t count) {
+                           float4 const* target, std::size_t count, u8 minimumOpacity) {
     if (count > capacity) {
         Triangle* host = nullptr;
         CUDA_CHECK(cudaMallocHost(&host, count * sizeof(Triangle)));
@@ -183,6 +183,7 @@ void CudaLayerFit::prepare(i32 layerCount, int4 const* bounds, TileTriangle<i32>
     additionShapes.reserve(count);
     additionFits.reserve(count);
     submitted = 0;
+    this->minimumOpacity = minimumOpacity;
     dim3 tiles((columns + tileSide - 1) / tileSide, (rows + tileSide - 1) / tileSide);
     sampleAdditionMoments<<<tiles, tileThreads>>>(layerCount, bounds, layers, target, weights.get(),
         width, stride, columns, rows, moments.get());
@@ -200,7 +201,7 @@ void CudaLayerFit::submit(Triangle const* shapes, std::size_t count) {
     std::memcpy(host, shapes, bytes);
     CUDA_CHECK(cudaMemcpyAsync(device, host, bytes, cudaMemcpyHostToDevice));
     scoreAdditionShapes<<<count, scoreThreads>>>(device, moments.get(), stride,
-        columns, rows, additionFits.get() + submitted);
+        columns, rows, minimumOpacity, additionFits.get() + submitted);
     CUDA_CHECK(cudaGetLastError());
     submitted += count;
 }

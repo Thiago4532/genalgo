@@ -17,7 +17,7 @@ public:
     }
 
     void evaluate_impl(std::vector<Individual>& individuals) override;
-    bool prepareLayerAdditions(std::size_t count) override;
+    bool prepareLayerAdditions(std::size_t count, u8 minimumOpacity = 1) override;
     void submitLayerAdditions(Triangle const* shapes, std::size_t count) override;
     void collectLayerAdditions(std::vector<RgbaFit>& output) override;
 private:

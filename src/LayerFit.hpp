@@ -18,7 +18,7 @@ public:
     using Result = RgbaFit;
 
     LayerFit(Image const& image, std::span<Vec3f const> target, std::span<Vec3f const> canvas,
-             Individual const& drawing, i32 index, PixelBounds region);
+             Individual const& drawing, i32 index, PixelBounds region, u8 minimumOpacity = 1);
 
     Result fit(Triangle const& triangle) const;
     f64 errorDelta(Triangle const& triangle) const;
@@ -30,6 +30,7 @@ private:
     i32 stride;
     i32 columns;
     i32 rows;
+    u8 minimumOpacity;
     std::unique_ptr<LayerMoments[]> prefixes;
 };
 

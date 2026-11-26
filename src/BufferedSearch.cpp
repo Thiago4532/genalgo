@@ -28,9 +28,9 @@ i32 workingLimit(i32 limit, Phase phase, bool adaptive) {
 } // namespace
 
 BufferedSearch::BufferedSearch(Image const& image, BufferedState& state, u32 batchSize,
-                               i32 limit, bool allowPruning, SearchMode mode, u32* nextLayerId)
+                               i32 limit, bool allowPruning, SearchMode mode, u32* nextLayerId, u8 minimumOpacity)
     : state(state), limit(limit), adaptive(usesAdaptiveSearch(mode)), cached(mode == SearchMode::greedyAdaptiveCached),
-      search(image, state.draft, batchSize, limit, true, allowPruning, cached, nextLayerId) {}
+      search(image, state.draft, batchSize, limit, true, allowPruning, cached, nextLayerId, minimumOpacity) {}
 
 i32 BufferedSearch::peakLimit(i32 limit) {
     return limit + std::clamp(limit, 2, 100);

@@ -31,9 +31,10 @@ void visitSampledPixels(TriangleCoverage const& coverage, PixelBounds region, i3
 } // namespace
 
 LayerFit::LayerFit(Image const& image, std::span<Vec3f const> target, std::span<Vec3f const> canvas,
-                   Individual const& drawing, i32 index, PixelBounds region)
+                   Individual const& drawing, i32 index, PixelBounds region, u8 minimumOpacity)
     : region(region), stride(layerFitSampleStride(region)),
       columns((region.right - region.left) / stride + 1), rows((region.bottom - region.top) / stride + 1),
+      minimumOpacity(minimumOpacity),
       prefixes(std::make_unique_for_overwrite<LayerMoments[]>(std::size_t(rows) * (columns + 1))) {
     bool append = index == drawing.size();
     std::vector<Vec3f> background;
@@ -130,7 +131,7 @@ LayerMoments LayerFit::sum(Triangle const& triangle) const {
 }
 
 LayerFit::Result LayerFit::fit(Triangle const& triangle) const {
-    return sum(triangle).fit();
+    return sum(triangle).fit(minimumOpacity);
 }
 
 f64 LayerFit::errorDelta(Triangle const& triangle) const {

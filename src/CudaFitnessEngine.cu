@@ -248,7 +248,7 @@ public:
     Engine();
     void evaluate(std::vector<Individual>& individuals, TileBatch const* changes = nullptr);
     void keep(std::size_t candidate, Individual const& drawing);
-    bool prepareAdditions(std::size_t proposals);
+    bool prepareAdditions(std::size_t proposals, u8 minimumOpacity);
     void submitAdditions(Triangle const* shapes, std::size_t count) { layerFit->submit(shapes, count); }
     void collectAdditions(std::vector<RgbaFit>& output);
 
@@ -471,7 +471,7 @@ void CudaFitnessEngine::Engine::keep(std::size_t candidate, Individual const& dr
     }
 }
 
-bool CudaFitnessEngine::Engine::prepareAdditions(std::size_t proposals) {
+bool CudaFitnessEngine::Engine::prepareAdditions(std::size_t proposals, u8 minimumOpacity) {
     if (!referenceNarrow || proposals < 192)
         return false;
     if (!layerFit)
@@ -479,7 +479,7 @@ bool CudaFitnessEngine::Engine::prepareAdditions(std::size_t proposals) {
     i32 count = referenceDrawing.size();
     auto residentBounds = count ? referenceBounds.get() + referenceOffset : nullptr;
     auto residentLayers = count ? referenceTriangles.get() + referenceOffset : nullptr;
-    layerFit->prepare(count, residentBounds, residentLayers, target.get(), proposals);
+    layerFit->prepare(count, residentBounds, residentLayers, target.get(), proposals, minimumOpacity);
     return true;
 }
 
@@ -503,8 +503,8 @@ void CudaFitnessEngine::keepTilesImpl(std::size_t candidate, Individual const& d
     impl->keep(candidate, drawing);
 }
 
-bool CudaFitnessEngine::prepareLayerAdditions(std::size_t count) {
-    return impl->prepareAdditions(count);
+bool CudaFitnessEngine::prepareLayerAdditions(std::size_t count, u8 minimumOpacity) {
+    return impl->prepareAdditions(count, minimumOpacity);
 }
 
 void CudaFitnessEngine::submitLayerAdditions(Triangle const* shapes, std::size_t count) {

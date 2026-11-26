@@ -29,6 +29,8 @@ The studio uses cached adaptive search with 100 triangles by default. When you s
 
 The drawing responds as you drag **Triangles**. The slider goes up to 1,000 or the starting `--max-triangles` value if it is higher.
 
+**Min opacity** sets the search's opacity floor. The studio starts at 20%.
+
 Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again. The studio also accepts `--max-triangles` and `-e MT` or `-e ST`.
 
 ## Run

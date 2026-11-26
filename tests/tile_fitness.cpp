@@ -29,7 +29,7 @@ bool sameScores(std::vector<Individual> const& partial, std::vector<Individual> 
 
 } // namespace
 
-bool sameAdditionFits(FitnessEngine& engine, Individual const& reference) {
+bool sameAdditionFits(FitnessEngine& engine, Individual const& reference, u8 minimumOpacity) {
     auto const& image = globalCfg.targetImage;
     i32 width = image.getWidth();
     i32 height = image.getHeight();
@@ -51,9 +51,9 @@ bool sameAdditionFits(FitnessEngine& engine, Individual const& reference) {
         shapes.push_back({{x - 32, y}, {x + 16, y - 21}, {x + 4, y + 34}, {}});
     }
     shapes[0] = {{0, 0}, {0, 0}, {0, 0}, {}};
-    if (!engine.prepareLayerAdditions(shapes.size()))
+    if (!engine.prepareLayerAdditions(shapes.size(), minimumOpacity))
         return false;
-    LayerFit host(image, target, canvas, reference, reference.size(), frame);
+    LayerFit host(image, target, canvas, reference, reference.size(), frame, minimumOpacity);
     std::vector<RgbaFit> fits;
     engine.submitLayerAdditions(shapes.data(), 256);
     engine.submitLayerAdditions(shapes.data() + 256, shapes.size() - 256);
@@ -62,6 +62,10 @@ bool sameAdditionFits(FitnessEngine& engine, Individual const& reference) {
         return false;
     for (std::size_t i = 0; i < shapes.size(); ++i) {
         auto expected = host.fit(shapes[i]);
+        if (fits[i].color.a && fits[i].color.a < minimumOpacity) {
+            std::fprintf(stderr, "Addition %zu: CUDA fit below the opacity floor\n", i);
+            return false;
+        }
         if (std::abs(fits[i].errorDelta - expected.errorDelta) > 1e-8 * std::max(1.0, std::abs(expected.errorDelta))) {
             std::fprintf(stderr, "Addition %zu: CUDA %.17g, CPU %.17g\n", i, fits[i].errorDelta, expected.errorDelta);
             return false;
@@ -84,7 +88,7 @@ bool testTileEdits(FitnessEngine& engine, bool wide, bool testAdditions) {
     std::vector<Individual> reference{base};
     engine.evaluateTiled(reference);
     engine.keepTiles(0, base);
-    if (testAdditions && !sameAdditionFits(engine, base))
+    if (testAdditions && (!sameAdditionFits(engine, base, 1) || !sameAdditionFits(engine, base, 210)))
         return false;
 
     // Moving a layer between two corners must leave the tiles between them untouched.

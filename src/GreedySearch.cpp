@@ -97,7 +97,7 @@ struct ColorFit {
         channels[2].add(old.z, expected.z, weight);
     }
 
-    Color best() const {
+    Color best(u8 minimumOpacity) const {
         Color result{};
         if (totalWeight == 0)
             return result;
@@ -105,7 +105,12 @@ struct ColorFit {
         // At fixed alpha, the weighted least-squares source color is the mean
         // target minus the portion contributed by the canvas, divided by alpha.
         f64 bestError = std::numeric_limits<f64>::infinity();
-        for (u8 opacity : {255, 192, 128, 64}) {
+        u8 previous = 0;
+        for (u8 preset : {255, 192, 128, 64}) {
+            auto opacity = std::max(preset, minimumOpacity);
+            if (opacity == previous)
+                continue;
+            previous = opacity;
             f64 alpha = opacity / 255.0;
             f64 remaining = 1 - alpha;
             f64 error = 0;
@@ -217,10 +222,10 @@ RemovedLayers withoutLayers(Individual const& current, std::span<i32 const> remo
 } // namespace
 
 GreedySearch::GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
-                           bool useGradient, bool allowPruning, bool cacheFitness, u32* nextLayerId)
+                           bool useGradient, bool allowPruning, bool cacheFitness, u32* nextLayerId, u8 minimumOpacity)
     : image(image), width(image.getWidth()), height(image.getHeight()), tilesWide((width + tileSide - 1) / tileSide),
       frame{0, 0, width - 1, height - 1}, batchSize(batchSize), triangleLimit(triangleLimit),
-      useGradient(useGradient), allowPruning(allowPruning), nextLayerId(nextLayerId),
+      useGradient(useGradient), allowPruning(allowPruning), nextLayerId(nextLayerId), minimumOpacity(minimumOpacity),
       target(width * height), canvas(target.size()), tileErrors(tilesWide * ((height + tileSide - 1) / tileSide)),
       residualDirty(frame) {
     proposals.getIndividuals().reserve(batchSize);
@@ -391,7 +396,7 @@ void GreedySearch::fitColor(Triangle& triangle, Sample sample) const {
         auto p = triangle.a.y * width + triangle.a.x;
         fit.add(sample(triangle.a.x, triangle.a.y), target[p], 1);
     }
-    triangle.color = fit.best();
+    triangle.color = fit.best(minimumOpacity);
 }
 
 void GreedySearch::addCandidate(Individual candidate, PixelChanges dirty, bool appended) {
@@ -655,7 +660,7 @@ void GreedySearch::refineTriangle(Triangle& triangle, bool atLimit) const {
         color.r = adjust(color.r);
         color.g = adjust(color.g);
         color.b = adjust(color.b);
-        color.a = adjust(color.a);
+        color.a = std::max(minimumOpacity, u8(adjust(color.a)));
         return;
     }
 
@@ -770,7 +775,7 @@ void GreedySearch::growFitted(Individual& current, FitnessEngine& engine) {
         std::vector<Trial> trials;
         trials.reserve(3 * batchSize);
         // Sampling the resident canvas can overlap the host's proposal generation.
-        bool gpuAdditions = tileBatch && engine.prepareLayerAdditions(3 * batchSize);
+        bool gpuAdditions = tileBatch && engine.prepareLayerAdditions(3 * batchSize, minimumOpacity);
         auto picker = pickResidualTiles();
         auto corners = std::array{Point<i32>(0, 0), Point<i32>(frame.right, 0),
                                   Point<i32>(frame.right, frame.bottom), Point<i32>(0, frame.bottom)};
@@ -797,7 +802,7 @@ void GreedySearch::growFitted(Individual& current, FitnessEngine& engine) {
                 if (fits[i].color.a)
                     trials.push_back({shapes[i], fits[i].errorDelta});
         } else {
-            LayerFit coarse(image, target, canvas, current, current.size(), frame);
+            LayerFit coarse(image, target, canvas, current, current.size(), frame, minimumOpacity);
             for (i32 i = 0; i < batchSize * 3; ++i) {
                 auto shape = proposeShape(i);
                 auto fit = coarse.fit(shape);
@@ -817,7 +822,7 @@ void GreedySearch::growFitted(Individual& current, FitnessEngine& engine) {
             auto bounds = TriangleCoverage(shape).bounds;
             i32 jump = std::clamp(std::max(bounds.right - bounds.left, bounds.bottom - bounds.top) / 8, 1, 32);
             auto region = layerNeighborhood(shape, frame, 2 * jump + 1);
-            LayerFit local(image, target, canvas, current, current.size(), region);
+            LayerFit local(image, target, canvas, current, current.size(), region, minimumOpacity);
             auto start = local.fit(shape);
             shape.color = start.color;
             auto result = i < 4 ? fitLayerGeometry(local, {shape, start.errorDelta}, region, jump)
@@ -849,7 +854,7 @@ void GreedySearch::polishLayers(Individual& current, FitnessEngine& engine) {
         i32 jump = std::clamp(std::max(oldBounds.right - oldBounds.left, oldBounds.bottom - oldBounds.top) / 8,
                               1, 32);
         auto region = layerNeighborhood(original, frame, 3 * jump + 1);
-        LayerFit fit(image, target, canvas, current, index, region);
+        LayerFit fit(image, target, canvas, current, index, region, minimumOpacity);
         f64 initial = fit.errorDelta(original);
         auto adjusted = fit.fit(original);
         auto shape = original;

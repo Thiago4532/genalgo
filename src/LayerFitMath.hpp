@@ -44,7 +44,7 @@ struct LayerMoments {
         return derivative;
     }
 
-    GA_CUDA RgbaFit fit() const {
+    GA_CUDA RgbaFit fit(i32 minimumOpacity = 1) const {
         if (squareTransmission < 1e-12)
             return {};
 
@@ -71,8 +71,9 @@ struct LayerMoments {
 
         RgbaFit best{};
         i32 byte = ::lround(255 * alpha);
-        i32 first = clampFit(byte - 2, 1, 255);
-        i32 last = clampFit(byte + 2, 1, 255);
+        i32 floor = clampFit(minimumOpacity, 1, 255);
+        i32 first = clampFit(byte - 2, floor, 255);
+        i32 last = clampFit(byte + 2, floor, 255);
         for (i32 opacity = first; opacity <= last; ++opacity) {
             f64 a = opacity / 255.0;
             u8 rgb[3];

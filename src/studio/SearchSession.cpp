@@ -19,7 +19,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-Individual makeSeed(Drawing const& visible, ImageFrame frame, Image const& image, u32& nextId) {
+Individual makeSeed(Drawing const& visible, ImageFrame frame, Image const& image, u32& nextId, u8 minimumOpacity) {
     Individual result;
     result.reserve(visible.size());
     const auto width = image.getWidth();
@@ -38,8 +38,15 @@ Individual makeSeed(Drawing const& visible, ImageFrame frame, Image const& image
             continue;
         auto const& v = pose.vertices;
         auto const& c = pose.rgba;
-        result.push_back(Triangle{vertex(v[0]), vertex(v[1]), vertex(v[2]),
-                                  {byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3])},
+        Color color{byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3])};
+        if (!color.a)
+            continue;
+        if (color.a < minimumOpacity) {
+            // Start with the same premultiplied color when a visible layer gains opacity.
+            auto promote = [&](u8 channel) { return u8(std::lround(f32(channel) * color.a / minimumOpacity)); };
+            color = {promote(color.r), promote(color.g), promote(color.b), minimumOpacity};
+        }
+        result.push_back(Triangle{vertex(v[0]), vertex(v[1]), vertex(v[2]), color,
                                   pose.id ? pose.id : nextId++});
     }
     return result;
@@ -93,11 +100,12 @@ struct Run {
     bool changed = false;
     Clock::time_point lastUpdate{};
 
-    Run(Individual seed, i32 limit, u32& nextId, FitnessEngine& engine)
+    Run(Individual seed, SearchSession::DrawingLimits limits, u32& nextId, FitnessEngine& engine)
         : best(std::move(seed)),
-          state(BufferedSearch::start(best, limit, true, /*refineFirst=*/true)),
+          state(BufferedSearch::start(best, limits.triangles, true, /*refineFirst=*/true)),
           search(globalCfg.targetImage, state, globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch),
-                 limit, globalCfg.pruneCost.value_or(0) != 0, SearchMode::greedyAdaptiveCached, &nextId) {
+                 limits.triangles, globalCfg.pruneCost.value_or(0) != 0, SearchMode::greedyAdaptiveCached, &nextId,
+                 limits.minimumOpacity) {
         // Score the visible seed against the new target before accepting an improvement.
         std::vector<Individual> candidates{best};
         engine.evaluateTiled(candidates);
@@ -131,11 +139,11 @@ SearchSession::~SearchSession() {
 }
 
 void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
-                         i32 triangleLimit, bool limitChanged) {
+                         DrawingLimits limits, bool reconfigured) {
     {
         std::lock_guard lock(mutex);
         requested = revision;
-        pending = Target{revision, std::move(image), std::move(visible), canvasAspect, triangleLimit, limitChanged};
+        pending = Target{revision, std::move(image), std::move(visible), canvasAspect, limits, reconfigured};
         latest.reset();
     }
     wake.notify_one();
@@ -153,10 +161,10 @@ void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, unsigned batch
 
 std::optional<SearchSession::Update> SearchSession::takeUpdate(bool animationFinished) {
     std::unique_lock lock(mutex);
-    if (!latest || (stepsPerUpdate && !latest->failed && !latest->limitChanged && (paused || !animationFinished)))
+    if (!latest || (stepsPerUpdate && !latest->failed && !latest->reconfigured && (paused || !animationFinished)))
         return {};
     auto result = std::exchange(latest, std::nullopt);
-    bool wakeSearch = stepsPerUpdate || result->limitChanged;
+    bool wakeSearch = stepsPerUpdate || result->reconfigured;
     lock.unlock();
     if (wakeSearch)
         wake.notify_one();
@@ -189,7 +197,7 @@ void SearchSession::work(EngineFactory createEngine) {
                     const bool buffered = stepsPerUpdate != 0;
                     auto nextUpdate = never;
                     auto nextRound = never;
-                    if (run && (!latest || (!buffered && !latest->limitChanged))) {
+                    if (run && (!latest || (!buffered && !latest->reconfigured))) {
                         if (buffered) {
                             if (run->stepsInBatch >= stepsPerUpdate || (!run->canStep() && run->changed))
                                 nextUpdate = now;
@@ -243,26 +251,27 @@ void SearchSession::work(EngineFactory createEngine) {
                     engine.reset();
                     globalCfg.targetImage.swap(image);
                     loadedImage = next->image;
-                } else if (!next->limitChanged) {
+                } else if (!next->reconfigured) {
                     engine.reset();
                 }
 
                 auto const& image = globalCfg.targetImage;
                 auto aspect = imageAspect();
                 auto frame = ImageFrame::fit(next->canvasAspect, aspect);
-                auto seed = fitBudget(makeSeed(next->visible, frame, image, nextId), image, next->triangleLimit);
+                auto seed = makeSeed(next->visible, frame, image, nextId, next->limits.minimumOpacity);
+                seed = fitBudget(std::move(seed), image, next->limits.triangles);
                 if (cancelled())
                     continue;
                 if (!engine)
                     engine = createEngine();
-                run = std::make_unique<Run>(std::move(seed), next->triangleLimit, nextId, *engine);
+                run = std::make_unique<Run>(std::move(seed), next->limits, nextId, *engine);
                 lastRound = {};
-                if (next->limitChanged) {
+                if (next->reconfigured) {
                     auto resized = present(run->best, image);
                     std::lock_guard lock(mutex);
                     if (revision == requested)
                         latest = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,
-                                        .limitChanged = true};
+                                        .reconfigured = true};
                 }
             } else {
                 run->step(*engine);

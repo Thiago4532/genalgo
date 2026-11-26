@@ -23,7 +23,7 @@ public:
     void evaluateTiled(std::vector<Individual>& individuals, TileBatch const* changes = nullptr);
     void keepTiles(std::size_t candidate, Individual const& drawing) { keepTilesImpl(candidate, drawing); }
     // When preparation succeeds, submit proposals in order and collect before changing the reference drawing.
-    virtual bool prepareLayerAdditions(std::size_t) { return false; }
+    virtual bool prepareLayerAdditions(std::size_t, u8 = 1) { return false; }
     virtual void submitLayerAdditions(Triangle const*, std::size_t) {}
     virtual void collectLayerAdditions(std::vector<RgbaFit>&) {}
 protected:

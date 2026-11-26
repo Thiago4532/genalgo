@@ -2,6 +2,7 @@
 #include "GlobalConfig.hpp"
 #include "studio/SearchSession.hpp"
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <filesystem>
 #include <iostream>
@@ -28,7 +29,7 @@ class RecordingEngine final : public FitnessEngine {
 public:
     const char* getEngineName() const noexcept override { return "RecordingEngine"; }
 
-    bool prepareLayerAdditions(std::size_t) override {
+    bool prepareLayerAdditions(std::size_t, u8) override {
         std::lock_guard lock(probe.mutex);
         ++probe.rounds;
         probe.updated.notify_all();
@@ -92,7 +93,7 @@ void exercise(std::filesystem::path const& image) {
 
     SearchSession session(makeEngine);
     session.pace(false, 0, 3);
-    session.open(1, image, {}, 1.4f, 100);
+    session.open(1, image, {}, 1.4f, {100});
     expectStoppedAfter(3);
     require(!session.takeUpdate(false), "Buffered update interrupted the animation");
     require(receive(session, 1, true).best.has_value(), "First batch did not carry the evaluated drawing");
@@ -106,7 +107,7 @@ void exercise(std::filesystem::path const& image) {
 
     session.pace(true, 0, 2);
     Pose visible{{Point{-.2f, -.3f}, Point{.2f, -.25f}, Point{-.15f, .25f}}, {.8f, .2f, .1f, .8f}, 41};
-    session.open(2, image, {visible}, 1.4f, 100);
+    session.open(2, image, {visible}, 1.4f, {100});
     {
         std::unique_lock lock(probe.mutex);
         require(probe.updated.wait_for(lock, 4s, [] { return probe.seeds.size() == 2; }),
@@ -125,16 +126,21 @@ void exercise(std::filesystem::path const& image) {
     auto other = visible;
     other.id = 42;
     other.rgba[0] = .1f;
-    session.open(3, image, {visible, other}, 1.4f, 1, true);
+    session.open(3, image, {visible, other}, 1.4f, {1}, true);
     auto reduced = receive(session, 3, false);
-    require(reduced.limitChanged && reduced.best && reduced.best->size() == 1,
+    require(reduced.reconfigured && reduced.best && reduced.best->size() == 1,
             "Lowering the budget did not publish a reduced drawing while paused");
-    session.open(4, image, {visible}, 1.4f, 140, true);
+    session.open(4, image, {visible}, 1.4f, {140}, true);
     auto raised = receive(session, 4, false);
-    require(raised.limitChanged && raised.best && raised.best->size() == 1 && raised.best->front().id == visible.id,
+    require(raised.reconfigured && raised.best && raised.best->size() == 1 && raised.best->front().id == visible.id,
             "Raising the budget lost the current drawing");
+    session.open(5, image, {visible}, 1.4f, {140, 230}, true);
+    auto opaque = receive(session, 5, false);
+    require(opaque.reconfigured && opaque.best && opaque.best->size() == 1 &&
+                std::abs(opaque.best->front().rgba[3] - 230 / 255.f) < .0001f,
+            "Raising the opacity floor did not refit the visible drawing while paused");
     std::lock_guard lock(probe.mutex);
-    require(probe.seeds.size() == 2, "Changing the budget rebuilt the engine for the same image");
+    require(probe.seeds.size() == 2, "Changing the drawing limits rebuilt the engine for the same image");
 }
 
 } // namespace
