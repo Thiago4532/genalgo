@@ -33,6 +33,7 @@ const char* searchModeName(SearchMode mode) {
 static ConfigResult print_usage(bool in_help = false) {
     FILE* out = in_help ? stdout : stderr;
     std::fprintf(out, "Usage: genalgo -i <image> [options]\n");
+    std::fprintf(out, "       genalgo --studio [-i <image>] [--max-triangles <n>] [-e <engine>]\n");
     std::fprintf(out, "Options:\n");
     std::fprintf(out, "  -i, --input <image>      Input image file\n");
     std::fprintf(out, "  -o, --output <svg>       Output SVG file\n");
@@ -50,6 +51,7 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
     std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
     std::fprintf(out, "  --no-render              Disable rendering\n");
+    std::fprintf(out, "  --studio                 Open the interactive studio (default = 100 triangles)\n");
     std::fprintf(out, "  --no-breed               Evaluate the current drawing or population without changing it\n");
     if (!in_help) return ConfigResult::error;
     std::fprintf(out, "Renderer keybindings:\n");
@@ -103,6 +105,8 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
     pruneCost.reset();
     requestedMaxTriangles.reset();
     breedDisabled = false;
+    studio = false;
+    studioInput = nullptr;
     renderDisabled = false;
     generationLimit = 0;
     seedExplicit = false;
@@ -205,6 +209,8 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
             }
         } else if (is_lopt(arg, "no-render")) {
             renderDisabled = true;
+        } else if (is_lopt(arg, "studio")) {
+            studio = true;
         } else if (is_lopt(arg, "no-breed")) {
             breedDisabled = true;
         } else if (is_opt(arg, "h", "help")) {
@@ -215,20 +221,31 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
         }
     }
 
-    if (imageFilename == nullptr) {
-        fprintf(stderr, "genalgo: An image file must be provided\n");
-        return print_usage();
-    }
-
-    if (sameFile(imageFilename, outputFilename) || sameFile(imageFilename, outputSVG) ||
-        sameFile(outputSVG, inputFilename) || sameFile(outputSVG, outputFilename)) {
-        std::fprintf(stderr, "genalgo: Output files must be separate from the image and other file types\n");
-        return ConfigResult::error;
-    }
-
-    if (!targetImage.load(imageFilename)) {
-        std::fprintf(stderr, "genalgo: Failed to load image: %s\n", imageFilename);
-        return ConfigResult::error;
+    if (studio) {
+        if (inputFilename || outputFilename || outputSVG || renderDisabled || breedDisabled ||
+            generationLimit || (searchMode && *searchMode != SearchMode::greedyAdaptiveCached)) {
+            std::fprintf(stderr, "genalgo: Incompatible option for --studio\n");
+            return ConfigResult::error;
+        }
+        if (greedyBatch.value_or(defaultGreedyBatch) > maxGreedyBatch) {
+            std::fprintf(stderr, "genalgo: Greedy batch size exceeds %u\n", maxGreedyBatch);
+            return ConfigResult::error;
+        }
+        studioInput = imageFilename;
+    } else {
+        if (imageFilename == nullptr) {
+            fprintf(stderr, "genalgo: An image file must be provided\n");
+            return print_usage();
+        }
+        if (sameFile(imageFilename, outputFilename) || sameFile(imageFilename, outputSVG) ||
+            sameFile(outputSVG, inputFilename) || sameFile(outputSVG, outputFilename)) {
+            std::fprintf(stderr, "genalgo: Output files must be separate from the image and other file types\n");
+            return ConfigResult::error;
+        }
+        if (!targetImage.load(imageFilename)) {
+            std::fprintf(stderr, "genalgo: Failed to load image: %s\n", imageFilename);
+            return ConfigResult::error;
+        }
     }
 
     if (!seedExplicit)
@@ -251,7 +268,7 @@ void GlobalConfig::loadConstants() {
 
     // Number of triangles in each individual
     numTriangles = 100;
-    maxTriangles = requestedMaxTriangles.value_or(defaultMaxTriangles);
+    maxTriangles = requestedMaxTriangles.value_or(studio ? numTriangles : defaultMaxTriangles);
 
     // Number of elite individuals
     eliteSize = 2;

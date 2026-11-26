@@ -20,10 +20,11 @@ struct BufferedState {
 
 class BufferedSearch {
 public:
-    BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning, SearchMode mode);
+    BufferedSearch(Image const& image, BufferedState& state, u32 batchSize, i32 limit, bool allowPruning,
+                   SearchMode mode, u32* nextLayerId = nullptr);
 
     static i32 peakLimit(i32 limit);
-    static BufferedState start(Individual& best, i32 limit, bool adaptive);
+    static BufferedState start(Individual& best, i32 limit, bool adaptive, bool refineFirst = false);
     static void validate(BufferedState const& state, i32 limit, bool adaptive);
 
     void step(Individual& best, FitnessEngine& engine, i64 round);

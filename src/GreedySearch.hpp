@@ -15,7 +15,7 @@ public:
     enum class RemovalSearch { all, random, ranked };
 
     GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
-                 bool useGradient, bool allowPruning, bool cacheFitness = false);
+                 bool useGradient, bool allowPruning, bool cacheFitness = false, u32* nextLayerId = nullptr);
 
     void step(Individual& current, FitnessEngine& engine, i64 round);
     void grow(Individual& current, FitnessEngine& engine);
@@ -63,6 +63,7 @@ private:
     i32 triangleLimit;
     bool useGradient;
     bool allowPruning;
+    u32* nextLayerId;
     std::vector<Vec3f> target;
     std::vector<Vec3f> canvas;
     std::vector<f64> tileErrors;

@@ -82,6 +82,8 @@ struct GlobalConfig {
     f64 penalty;
 
     // Renderer parameters
+    bool studio;
+    const char* studioInput;
     bool renderDisabled;
     i32 renderScale;
     u32 renderPeriod; // Number of generations between renders

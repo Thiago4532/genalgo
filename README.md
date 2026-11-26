@@ -17,6 +17,16 @@ If CMake can't find SFML 2.6, set `-DSFML_DIR=/path/to/lib/cmake/SFML` when conf
 
 Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs tested include the desktop RTX 3060, RTX 3060 Laptop, and GTX 1650 Mobile.
 
+## Studio
+
+```sh
+./build/genalgo --studio -i examples/monalisa/monalisa.png
+```
+
+The studio uses cached adaptive search with 100 triangles by default. When you switch images, the triangles on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
+
+Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again. The studio also accepts `--max-triangles` and `-e MT` or `-e ST`.
+
 ## Run
 
 ```sh

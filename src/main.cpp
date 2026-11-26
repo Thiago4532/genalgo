@@ -1,5 +1,6 @@
 #include <SFML/Graphics/Image.hpp>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstring>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 #include "Image.hpp"
 #include "Point.hpp"
 #include "globalRNG.hpp"
+#include "studio/Studio.hpp"
 
 GA_NAMESPACE_BEGIN
 
@@ -161,7 +163,24 @@ static void saveState(Population& pop, i64 nGen, std::optional<BufferedState> co
     std::filesystem::rename(temporary, globalCfg.outputFilename);
 }
 
+static std::unique_ptr<FitnessEngine> makeFitnessEngine() {
+    std::string name = globalCfg.fitnessEngine;
+    for (char& c : name)
+        c = std::toupper(static_cast<unsigned char>(c));
+
+    if (name == "CUDA")
+        return std::make_unique<CudaFitnessEngine>();
+    if (name == "MT")
+        return std::make_unique<MTFitnessEngine>();
+    if (name == "ST")
+        return std::make_unique<STFitnessEngine>();
+    throw std::runtime_error("Unknown fitness engine: " + std::string(globalCfg.fitnessEngine));
+}
+
 int main() {
+    if (globalCfg.studio)
+        return studio::run(globalCfg.studioInput, makeFitnessEngine);
+
     Population pop;
     i64 nGen = 1;
     globalRNG.seed(globalCfg.seed);
@@ -200,24 +219,7 @@ int main() {
         pop.populate();
     }
 
-    auto engine = []() -> std::unique_ptr<FitnessEngine> {
-        std::string fitnessEngine = globalCfg.fitnessEngine;
-        for (char& c : fitnessEngine)
-            c = std::toupper(static_cast<unsigned char>(c));
-
-        if (fitnessEngine == "CUDA") {
-            return std::make_unique<CudaFitnessEngine>();
-        } else if (fitnessEngine == "MT") {
-            return std::make_unique<MTFitnessEngine>();
-        } else if (fitnessEngine == "ST") {
-            return std::make_unique<STFitnessEngine>();
-        } else {
-            std::cerr << "genalgo: Unknown fitness engine: " << globalCfg.fitnessEngine << std::endl;
-            return nullptr;
-        }
-    }();
-    if (engine == nullptr)
-        return 1;
+    auto engine = makeFitnessEngine();
     
     // Display the name of the engine
     const char* engineName = engine->getEngineName();

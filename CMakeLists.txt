@@ -53,6 +53,11 @@ add_executable(genalgo
   src/BufferedSearch.cpp
   src/ColorRefit.cpp
   src/LayerFit.cpp
+  src/studio/Animation.cpp
+  src/studio/FilePicker.cpp
+  src/studio/Gallery.cpp
+  src/studio/SearchSession.cpp
+  src/studio/Studio.cpp
 )
 
 target_compile_features(genalgo PRIVATE cxx_std_20)
@@ -70,6 +75,11 @@ target_link_libraries(genalgo
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(genalgo_studio_animation_test tests/studio_animation.cpp src/studio/Animation.cpp)
+  target_compile_features(genalgo_studio_animation_test PRIVATE cxx_std_20)
+  target_link_libraries(genalgo_studio_animation_test PRIVATE genalgoIncludes)
+  add_test(NAME genalgo_studio_animation COMMAND genalgo_studio_animation_test)
+
   add_executable(genalgo_triangle_gradient_test tests/soft_triangle.cpp)
   target_compile_features(genalgo_triangle_gradient_test PRIVATE cxx_std_20)
   target_link_libraries(genalgo_triangle_gradient_test PRIVATE genalgoIncludes)

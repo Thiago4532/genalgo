@@ -11,6 +11,7 @@ GA_NAMESPACE_BEGIN
 struct Triangle {
     Point<i32> a, b, c;
     Color color;
+    u32 layerId = 0; // Runtime identity for the studio. Fitness and checkpoints ignore it.
 
     i64 area() const;
 

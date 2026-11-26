@@ -1,0 +1,209 @@
+#include "SearchSession.hpp"
+
+#include "BufferedSearch.hpp"
+#include "FitnessEngine.hpp"
+#include "GlobalConfig.hpp"
+#include "globalRNG.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+
+namespace genalgo::studio {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+Individual makeSeed(Drawing const& visible, Image const& image, u32& nextId) {
+    Individual result;
+    result.reserve(visible.size());
+    const auto width = image.getWidth();
+    const auto height = image.getHeight();
+    const auto vertex = [&](Point<f32> p) {
+        return Point<i32>{i32(std::lround(double(p.x) * width - .5)),
+                          i32(std::lround(double(p.y) * height - .5))};
+    };
+    const auto byte = [](f32 channel) { return u8(std::lround(std::clamp(channel, 0.f, 1.f) * 255)); };
+    for (auto const& pose : visible) {
+        auto const& v = pose.vertices;
+        auto const& c = pose.rgba;
+        result.push_back(Triangle{vertex(v[0]), vertex(v[1]), vertex(v[2]),
+                                  {byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3])},
+                                  pose.id ? pose.id : nextId++});
+    }
+    return result;
+}
+
+Drawing present(Individual const& best, Image const& image) {
+    Drawing drawing;
+    drawing.reserve(best.size());
+    const auto vertex = [&](Point<i32> p) {
+        return Point<f32>{(p.x + .5f) / image.getWidth(), (p.y + .5f) / image.getHeight()};
+    };
+    for (auto const& triangle : best) {
+        const auto c = triangle.color;
+        drawing.push_back({{vertex(triangle.a), vertex(triangle.b), vertex(triangle.c)},
+                           {c.r / 255.f, c.g / 255.f, c.b / 255.f, c.a / 255.f}, triangle.layerId});
+    }
+    return drawing;
+}
+
+f32 imageAspect() {
+    auto const& image = globalCfg.targetImage;
+    return f32(image.getWidth()) / image.getHeight();
+}
+
+struct Run {
+    Individual best;
+    BufferedState state;
+    BufferedSearch search;
+    std::unique_ptr<FitnessEngine> engine;
+    i64 round = 0;
+    bool changed = false;
+    Clock::time_point lastUpdate{};
+
+    Run(Drawing const& visible, u32& nextId, EngineFactory makeEngine)
+        : best(makeSeed(visible, globalCfg.targetImage, nextId)),
+          state(BufferedSearch::start(best, globalCfg.maxTriangles, true, /*refineFirst=*/true)),
+          search(globalCfg.targetImage, state, globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch),
+                 globalCfg.maxTriangles, globalCfg.pruneCost.value_or(0) != 0,
+                 SearchMode::greedyAdaptiveCached, &nextId),
+          engine(makeEngine()) {
+        // Score the visible seed against the new target before accepting an improvement.
+        std::vector<Individual> candidates{best};
+        engine->evaluateTiled(candidates);
+        best = std::move(candidates.front());
+    }
+
+    void step() {
+        auto previous = best.getWeightedFitness();
+        auto count = best.size();
+        search.step(best, *engine, ++round);
+        changed |= previous != best.getWeightedFitness() || count != best.size();
+    }
+};
+
+} // namespace
+
+SearchSession::SearchSession(EngineFactory createEngine) : worker(&SearchSession::work, this, createEngine) {}
+
+SearchSession::~SearchSession() {
+    {
+        std::lock_guard lock(mutex);
+        stop = true;
+    }
+    wake.notify_one();
+    worker.join();
+}
+
+void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible) {
+    {
+        std::lock_guard lock(mutex);
+        requested = revision;
+        pending = Target{revision, std::move(image), std::move(visible)};
+        latest.reset();
+    }
+    wake.notify_one();
+}
+
+void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond) {
+    {
+        std::lock_guard lock(mutex);
+        paused = pause;
+        speed = maxRoundsPerSecond;
+    }
+    wake.notify_one();
+}
+
+std::optional<SearchSession::Update> SearchSession::takeUpdate() {
+    std::lock_guard lock(mutex);
+    return std::exchange(latest, std::nullopt);
+}
+
+void SearchSession::publish(Update update) {
+    std::lock_guard lock(mutex);
+    if (update.revision == requested)
+        latest = std::move(update);
+}
+
+void SearchSession::work(EngineFactory createEngine) {
+    using namespace std::chrono_literals;
+    constexpr auto publishPeriod = 20ms;
+    constexpr auto never = Clock::time_point::max();
+    std::unique_ptr<Run> run;
+    u32 nextId = 1;
+    u64 revision = 0;
+    Clock::time_point lastRound{};
+    globalRNG.seed(globalCfg.seed);
+
+    for (;;) {
+        std::optional<Target> next;
+        bool step = false;
+        bool flush = false;
+        {
+            std::unique_lock lock(mutex);
+            const auto now = Clock::now();
+            if (stop)
+                return;
+            if (pending) {
+                next = std::exchange(pending, std::nullopt);
+            } else {
+                auto nextUpdate = never;
+                auto nextRound = never;
+                if (run && run->changed)
+                    nextUpdate = paused ? now : run->lastUpdate + publishPeriod;
+                if (run && !paused && run->best.getWeightedFitness() != 0)
+                    nextRound = speed ? lastRound + 1'000'000'000ns / speed : now;
+                if (now >= nextUpdate) {
+                    flush = true;
+                } else if (now >= nextRound) {
+                    step = true;
+                    lastRound = now;
+                } else {
+                    auto deadline = std::min(nextRound, nextUpdate);
+                    if (deadline == never)
+                        wake.wait(lock);
+                    else
+                        wake.wait_until(lock, deadline);
+                    continue;
+                }
+            }
+        }
+
+        try {
+            if (next) {
+                run.reset();
+                revision = next->revision;
+                const auto cancelled = [this, revision] {
+                    std::lock_guard lock(mutex);
+                    return stop || requested != revision;
+                };
+                Image image;
+                auto loaded = image.load(next->image.string(), cancelled);
+                if (cancelled())
+                    continue;
+                if (!loaded)
+                    throw std::runtime_error("Could not open " + next->image.string());
+                globalCfg.targetImage.swap(image);
+                run = std::make_unique<Run>(next->visible, nextId, createEngine);
+                lastRound = {};
+                publish({revision, std::nullopt, imageAspect()});
+            } else if (step) {
+                run->step();
+            }
+            if (run && run->changed && (flush || Clock::now() - run->lastUpdate >= publishPeriod)) {
+                publish({revision, present(run->best, globalCfg.targetImage), imageAspect()});
+                run->lastUpdate = Clock::now();
+                run->changed = false;
+            }
+        } catch (std::exception const& error) {
+            std::cerr << "genalgo: " << error.what() << '\n';
+            run.reset();
+            publish({.revision = revision, .best = std::nullopt, .failed = true});
+        }
+    }
+}
+
+} // namespace genalgo::studio

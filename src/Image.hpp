@@ -2,6 +2,7 @@
 #define GENALGO_IMAGE_HPP
 
 #include "base.hpp"
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -12,14 +13,12 @@ class Image {
 public:
     Image() noexcept = default;
     
-    // TODO: Implement a copy/move constructor
     Image(const Image& other) = delete;
-    Image(Image&& other) = delete;
     Image& operator=(const Image& other) = delete;
-    Image& operator=(Image&& other) = delete;
 
     Image(u32 width, u32 height);
-    bool load(std::string const& filename);
+    bool load(std::string const& filename, std::function<bool()> const& cancelled = {});
+    void swap(Image& other) noexcept;
 
     void computeWeights();
 
@@ -31,6 +30,8 @@ public:
     f64* getWeights() noexcept { return weights.get(); }
     f64 const* getWeights() const noexcept { return weights.get(); }
 private:
+    bool computeWeights(std::function<bool()> const& cancelled);
+
     std::unique_ptr<u8[]> data;
     std::unique_ptr<f64[]> weights;
 

@@ -28,21 +28,21 @@ i32 workingLimit(i32 limit, Phase phase, bool adaptive) {
 } // namespace
 
 BufferedSearch::BufferedSearch(Image const& image, BufferedState& state, u32 batchSize,
-                               i32 limit, bool allowPruning, SearchMode mode)
+                               i32 limit, bool allowPruning, SearchMode mode, u32* nextLayerId)
     : state(state), limit(limit), adaptive(usesAdaptiveSearch(mode)), cached(mode == SearchMode::greedyAdaptiveCached),
-      search(image, state.draft, batchSize, limit, true, allowPruning, cached) {}
+      search(image, state.draft, batchSize, limit, true, allowPruning, cached, nextLayerId) {}
 
 i32 BufferedSearch::peakLimit(i32 limit) {
     return limit + std::clamp(limit, 2, 100);
 }
 
-BufferedState BufferedSearch::start(Individual& best, i32 limit, bool adaptive) {
+BufferedState BufferedSearch::start(Individual& best, i32 limit, bool adaptive, bool refineFirst) {
     if (best.size() > limit) {
         BufferedState imported{best, Phase::compression, 0};
         best.resize(limit);
         return imported;
     }
-    if (adaptive && best.size() == limit)
+    if (adaptive && (best.size() == limit || (refineFirst && best.size() > 0)))
         return {best, Phase::refinement, refinementRounds};
     return {best, Phase::initialGrowth, static_cast<u32>(2 * (peakLimit(limit) - best.size()))};
 }

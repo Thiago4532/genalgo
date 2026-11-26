@@ -217,10 +217,10 @@ RemovedLayers withoutLayers(Individual const& current, std::span<i32 const> remo
 } // namespace
 
 GreedySearch::GreedySearch(Image const& image, Individual const& initial, u32 batchSize, u32 triangleLimit,
-                           bool useGradient, bool allowPruning, bool cacheFitness)
+                           bool useGradient, bool allowPruning, bool cacheFitness, u32* nextLayerId)
     : image(image), width(image.getWidth()), height(image.getHeight()), tilesWide((width + tileSide - 1) / tileSide),
       frame{0, 0, width - 1, height - 1}, batchSize(batchSize), triangleLimit(triangleLimit),
-      useGradient(useGradient), allowPruning(allowPruning),
+      useGradient(useGradient), allowPruning(allowPruning), nextLayerId(nextLayerId),
       target(width * height), canvas(target.size()), tileErrors(tilesWide * ((height + tileSide - 1) / tileSide)),
       residualDirty(frame) {
     proposals.getIndividuals().reserve(batchSize);
@@ -717,6 +717,12 @@ void GreedySearch::accept(Individual& current, Individual const& candidate, Chan
     else
         updateCanvas(candidate, dirty);
     current = candidate;
+    if (nextLayerId) {
+        i32 firstNew = change.appended ? current.size() - 1 : 0;
+        for (i32 i = firstNew; i < current.size(); ++i)
+            if (!current[i].layerId)
+                current[i].layerId = (*nextLayerId)++;
+    }
     referenceValid = false;
 }
 
