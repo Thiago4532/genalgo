@@ -17,6 +17,16 @@ f32 ease(f32 t) {
     return t * t * (3.f - 2.f * t);
 }
 
+f32 standardMotionRate(f32 motion) {
+    if (motion <= .55f)
+        return std::exp2(5.f * (motion - .55f));
+    if (motion <= .75f)
+        return 1.f + (motion - .55f) / .20f;
+    if (motion <= .84f)
+        return 2.f + (motion - .75f) / .09f;
+    return 3.f + (motion - .84f) / .08f;
+}
+
 void stamp(PaintSurface& surface, PaintMark mark) {
     auto pose = *mark.stroke;
     for (auto& p : pose.vertices) {
@@ -161,11 +171,8 @@ f32 PaintPlayback::strokeTime() const {
 void PaintPlayback::advance(f32 seconds, f32 motion, bool fast) {
     if (!painting())
         return;
-    // Give the standard speed presets equal steps from 1× through 2×.
-    auto rate = motion > .55f && motion < .75f ? 1.f + 5.f * (motion - .55f) : std::exp2(5.f * (motion - .55f));
-    if (fast)
-        rate *= 7.f;
-    elapsed += seconds * (edit ? std::min(rate, fast ? 5.5f : 2.f) : rate);
+    auto rate = standardMotionRate(motion) * (fast ? 7.f : 1.f);
+    elapsed += seconds * (edit && fast ? std::min(rate, 5.5f) : rate);
     if (edit) {
         if (elapsed < travelTime() + strokeTime())
             return;

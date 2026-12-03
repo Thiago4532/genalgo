@@ -281,12 +281,13 @@ void exerciseBrushLayers() {
 }
 
 void expectMotionPresets(PaintPlayback const& initial, f32 seconds) {
-    constexpr std::array presets{std::pair{.60f, 1.25f}, std::pair{.65f, 1.5f}, std::pair{.75f, 2.f}};
+    constexpr std::array presets{std::pair{.60f, 1.25f}, std::pair{.65f, 1.5f}, std::pair{.75f, 2.f},
+                                 std::pair{.84f, 3.f}, std::pair{.92f, 4.f}, std::pair{1.f, 5.f}};
+    auto expected = initial;
+    expected.advance(seconds, .55f);
     for (auto [motion, rate] : presets) {
-        auto expected = initial;
         auto actual = initial;
-        expected.advance(seconds * rate, .55f);
-        actual.advance(seconds, motion);
+        actual.advance(seconds / rate, motion);
         require(expected.reveal() > 0.f && expected.reveal() < 1.f &&
                     std::abs(actual.reveal() - expected.reveal()) < 1e-5f,
                 "The standard motion preset did not match its playback rate");

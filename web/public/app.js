@@ -110,6 +110,13 @@ function updateGallery() {
   });
 }
 
+function standardMotionRate(value) {
+  if (value <= 55) return 2 ** ((value - 55) / 20);
+  if (value <= 75) return 1 + (value - 55) / 20;
+  if (value <= 84) return 2 + (value - 75) / 9;
+  return 3 + (value - 84) / 8;
+}
+
 function drawRange(name, value) {
   const input = element(name);
   input.value = value;
@@ -118,11 +125,7 @@ function drawRange(name, value) {
   let text = name === 'strokes' ? String(value) :
     name === 'search' && value === 100 ? 'Unlimited' : `${value}%`;
   if (name === 'motion') {
-    if (state?.playback === 2) {
-      const distance = (value - 55) / 20;
-      const rate = distance > 0 && distance < 1 ? 1 + distance : 2 ** distance;
-      text = `${Number(rate.toFixed(2))}×`;
-    }
+    if (state?.playback === 2) text = `${Number(standardMotionRate(value).toFixed(2))}×`;
     input.setAttribute('aria-valuetext', text);
     for (const button of motionButtons)
       button.setAttribute('aria-pressed', String(!state?.fast && Number(button.dataset.motion) === value));

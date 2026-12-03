@@ -52,7 +52,7 @@ Replace `192.168.1.10` with the machine's local IP and open that address on port
 
 **Continuous** keeps adding paint as long as it can improve the image. Older marks become part of the canvas so there is no stroke limit. **Fast** speeds up the brush animation in either paint mode.
 
-Use the **Motion speed** presets for smaller changes. Choosing one turns Fast off. The slider lets you set a speed between presets.
+**Motion speed** goes up to 5× for painting and retouching. Choosing a preset turns Fast off. Use the slider to set a speed between presets.
 
 To edit the painting yourself, turn on **Eraser** and drag across any areas you want to clear. You can make several passes and change the eraser size. Turn it off or press **Esc** to let the brush paint again.
 
