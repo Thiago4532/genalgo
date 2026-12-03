@@ -46,7 +46,9 @@ public:
     f32 reveal() const;
     std::optional<PaintCursor> cursor() const;
     std::shared_ptr<PaintSurface const> freeze(std::shared_ptr<PaintSurface const> const& previous) const;
-    std::shared_ptr<PaintSurface const> archive(std::shared_ptr<PaintSurface const> const& previous, std::size_t count);
+    std::shared_ptr<PaintSurface const> freezeCompleted(std::shared_ptr<PaintSurface const> const& previous,
+                                                        std::size_t count) const;
+    void retire(std::size_t count);
 
 private:
     Point<f32> origin() const;

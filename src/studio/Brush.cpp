@@ -117,29 +117,7 @@ PixelBounds BrushGeometry::bounds(PixelBounds clip) const {
 }
 
 BrushSample BrushGeometry::sample(Point<f32> pixel) const {
-    if (!valid())
-        return {0.f, .5f};
-    auto d = pixel - start;
-    auto u = (d.x * axis.x + d.y * axis.y) * inverseLengthSquared;
-    auto v = (d.x * normal.x + d.y * normal.y) / (2.f * radius) + .5f;
-    if (u <= 0.f || u >= 1.f || v <= 0.f || v >= 1.f)
-        return {0.f, .5f};
-    auto x = std::clamp(u * brushMaskWidth - .5f, 0.f, f32(brushMaskWidth - 1));
-    auto y = std::clamp(v * brushMaskHeight - .5f, 0.f, f32(brushMaskHeight - 1));
-    auto ix = i32(x), iy = i32(y);
-    auto right = std::min(ix + 1, brushMaskWidth - 1);
-    auto below = std::min(iy + 1, brushMaskHeight - 1);
-    auto const& stamp = brushTextures()[texture];
-    auto fx = x - ix, fy = y - iy;
-    auto interpolate = [&](i32 channel) {
-        auto texel = [&](i32 col, i32 row) { return f32(stamp[2 * (row * brushMaskWidth + col) + channel]); };
-        auto leftTop = texel(ix, iy), leftBottom = texel(ix, below);
-        auto top = leftTop + (texel(right, iy) - leftTop) * fx;
-        auto bottom = leftBottom + (texel(right, below) - leftBottom) * fx;
-        return (top + (bottom - top) * fy) * (1.f / 255.f);
-    };
-    auto alpha = interpolate(0);
-    return {alpha, alpha > 0.f ? interpolate(1) : .5f};
+    return sample(pixel, mask());
 }
 
 } // namespace genalgo::studio

@@ -26,10 +26,11 @@ void stamp(PaintSurface& surface, PaintMark mark) {
     BrushGeometry shape(pose.vertices, pose.tip, pose.variant);
     auto bounds = shape.bounds({0, 0, PaintSurface::width - 1, PaintSurface::height - 1});
     Vec3f color(pose.rgba[0], pose.rgba[1], pose.rgba[2]);
+    auto const& mask = shape.mask();
     for (i32 y = bounds.top; y <= bounds.bottom; ++y) {
         for (i32 x = bounds.left; x <= bounds.right; ++x) {
             Point p{f32(x), f32(y)};
-            auto sample = shape.sample(p);
+            auto sample = shape.sample(p, mask);
             if (sample.alpha <= 0.f)
                 continue;
             auto d = p - shape.start;
@@ -160,8 +161,8 @@ f32 PaintPlayback::strokeTime() const {
 void PaintPlayback::advance(f32 seconds, f32 motion, bool fast) {
     if (!painting())
         return;
-    auto rate = std::exp2(5.f * (motion - .55f)) * (fast ? 3.5f : 1.f);
-    elapsed += seconds * (edit ? std::min(rate, fast ? 3.3f : 1.65f) : rate);
+    auto rate = std::exp2(5.f * (motion - .55f)) * (fast ? 7.f : 1.f);
+    elapsed += seconds * (edit ? std::min(rate, fast ? 5.5f : 1.65f) : rate);
     if (edit) {
         if (elapsed < travelTime() + strokeTime())
             return;
@@ -254,16 +255,17 @@ std::shared_ptr<PaintSurface const> PaintPlayback::freeze(std::shared_ptr<PaintS
     return surface;
 }
 
-std::shared_ptr<PaintSurface const> PaintPlayback::archive(std::shared_ptr<PaintSurface const> const& previous,
-                                                           std::size_t count) {
-    if (edit || count > painted || count == 0)
-        return previous;
+std::shared_ptr<PaintSurface const> PaintPlayback::freezeCompleted(std::shared_ptr<PaintSurface const> const& previous,
+                                                                  std::size_t count) const {
     auto surface = copySurface(previous);
     for (auto const& pose : finished().first(count))
         stamp(*surface, {&pose, 1.f});
+    return surface;
+}
+
+void PaintPlayback::retire(std::size_t count) {
     plan.erase(plan.begin(), plan.begin() + count);
     painted -= count;
-    return surface;
 }
 
 } // namespace genalgo::studio

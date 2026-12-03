@@ -18,6 +18,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <iostream>
 #include <poll.h>
 #include <sstream>
@@ -39,6 +40,19 @@ enum class Playback { live, sequence, paint };
 
 u8 colorByte(f32 value) {
     return static_cast<u8>(std::lround(255 * std::clamp(value, 0.f, 1.f)));
+}
+
+std::vector<u8> encodeBackdrop(PaintSurface const& surface) {
+    std::vector<u8> rgba;
+    rgba.reserve(surface.pixels.size() * 4);
+    for (auto rgb : surface.pixels)
+        rgba.insert(rgba.end(), {colorByte(rgb.x), colorByte(rgb.y), colorByte(rgb.z), 255});
+    sf::Image image;
+    image.create(PaintSurface::width, PaintSurface::height, rgba.data());
+    std::vector<u8> png;
+    if (!image.saveToMemory(png, "png"))
+        throw std::runtime_error("Could not preserve the painted canvas");
+    return png;
 }
 
 void writeMark(std::string& frame, std::array<Point<f32>, 3> const& points,
@@ -141,16 +155,38 @@ public:
     }
 
 private:
+    struct Archive {
+        u64 revision;
+        std::shared_ptr<PaintSurface const> surface;
+        std::future<std::vector<u8>> png;
+    };
+
+    bool finishArchive() {
+        using namespace std::chrono_literals;
+        if (!archive || archive->png.wait_for(0s) != std::future_status::ready)
+            return false;
+        auto ready = std::move(*archive);
+        archive.reset();
+        if (ready.revision != revision || eraser)
+            return false;
+        // Keep drawing these marks until the raster is ready to replace them in the same frame.
+        publishBackdrop(std::move(ready.surface), ready.png.get());
+        paint.retire(archiveSize);
+        archived += archiveSize;
+        session.archive(revision, archived);
+        return true;
+    }
+
     void advancePaint(f32 seconds) {
         auto wasRetouching = retouchPending || paint.retouching();
-        bool changedBackdrop = false;
+        auto changedBackdrop = finishArchive();
         if (!paused && !eraser) {
             paint.advance(seconds, motion / 100.f, fast);
-            if (continuous && paint.count() >= archiveSize) {
-                setBackdrop(paint.archive(backdrop, archiveSize));
-                archived += archiveSize;
-                session.archive(revision, archived);
-                changedBackdrop = true;
+            if (continuous && !archive && paint.count() >= archiveSize) {
+                auto surface = paint.freezeCompleted(backdrop, archiveSize);
+                archive.emplace(Archive{revision, surface, std::async(std::launch::async, [surface] {
+                    return encodeBackdrop(*surface);
+                })});
             }
             if (!continuous && !paint.painting() && !retouchPending && !retouchSettled && retouch && status == "running" &&
                 paint.count() >= std::size_t(strokeLimit)) {
@@ -181,18 +217,11 @@ private:
     void setBackdrop(std::shared_ptr<PaintSurface const> next) {
         if (next == backdrop)
             return;
-        std::vector<sf::Uint8> png;
-        if (next) {
-            std::vector<sf::Uint8> rgba;
-            rgba.reserve(next->pixels.size() * 4);
-            for (auto rgb : next->pixels) {
-                rgba.insert(rgba.end(), {colorByte(rgb.x), colorByte(rgb.y), colorByte(rgb.z), 255});
-            }
-            sf::Image image;
-            image.create(PaintSurface::width, PaintSurface::height, rgba.data());
-            if (!image.saveToMemory(png, "png"))
-                throw std::runtime_error("Could not preserve the painted canvas");
-        }
+        auto png = next ? encodeBackdrop(*next) : std::vector<u8>{};
+        publishBackdrop(std::move(next), png);
+    }
+
+    void publishBackdrop(std::shared_ptr<PaintSurface const> next, std::span<u8 const> png) {
         backdrop = std::move(next);
         backdropId = backdrop ? ++backdropSerial : 0;
         std::string packet(reinterpret_cast<char const*>(&backdropId), sizeof(backdropId));
@@ -538,6 +567,7 @@ private:
     std::vector<PaintMark> marks;
     u64 revision = 0;
     std::shared_ptr<PaintSurface const> backdrop;
+    std::optional<Archive> archive;
     u32 backdropSerial = 0, backdropId = 0;
     u32 eraseEdits = 0;
     std::size_t acceptedCount = 0, archived = 0;

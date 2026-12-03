@@ -383,7 +383,9 @@ void exerciseContinuousPaint(std::filesystem::path const& image) {
     PaintPlayback paint;
     paint.reset(*update.best);
     auto before = paint.freeze({});
-    auto baked = paint.archive({}, 5);
+    auto baked = paint.freezeCompleted({}, 5);
+    require(paint.count() == buffer, "Preparing a canvas snapshot retired strokes before the snapshot was available");
+    paint.retire(5);
     require(paint.count() == buffer - 5 && paint.finished().front().id == id && paint.freeze(baked)->pixels == before->pixels,
             "Archiving the first marks changed the drawing");
 

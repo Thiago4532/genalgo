@@ -34,7 +34,7 @@ private:
 
         Stroke(Pose pose, PixelBounds frame)
             : pose(pose), geometry(pose.vertices, pose.tip, pose.variant), area(geometry.bounds(frame)) {}
-        BrushSample sample(i32 x, i32 y) const;
+        BrushSample sample(i32 x, i32 y, BrushTexture const& mask) const;
         void cacheMask();
     };
 
