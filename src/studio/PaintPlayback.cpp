@@ -161,8 +161,11 @@ f32 PaintPlayback::strokeTime() const {
 void PaintPlayback::advance(f32 seconds, f32 motion, bool fast) {
     if (!painting())
         return;
-    auto rate = std::exp2(5.f * (motion - .55f)) * (fast ? 7.f : 1.f);
-    elapsed += seconds * (edit ? std::min(rate, fast ? 5.5f : 1.65f) : rate);
+    // Give the standard speed presets equal steps from 1× through 2×.
+    auto rate = motion > .55f && motion < .75f ? 1.f + 5.f * (motion - .55f) : std::exp2(5.f * (motion - .55f));
+    if (fast)
+        rate *= 7.f;
+    elapsed += seconds * (edit ? std::min(rate, fast ? 5.5f : 2.f) : rate);
     if (edit) {
         if (elapsed < travelTime() + strokeTime())
             return;

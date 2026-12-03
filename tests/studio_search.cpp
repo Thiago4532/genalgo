@@ -280,6 +280,19 @@ void exerciseBrushLayers() {
     }
 }
 
+void expectMotionPresets(PaintPlayback const& initial, f32 seconds) {
+    constexpr std::array presets{std::pair{.60f, 1.25f}, std::pair{.65f, 1.5f}, std::pair{.75f, 2.f}};
+    for (auto [motion, rate] : presets) {
+        auto expected = initial;
+        auto actual = initial;
+        expected.advance(seconds * rate, .55f);
+        actual.advance(seconds, motion);
+        require(expected.reveal() > 0.f && expected.reveal() < 1.f &&
+                    std::abs(actual.reveal() - expected.reveal()) < 1e-5f,
+                "The standard motion preset did not match its playback rate");
+    }
+}
+
 void exercisePaintPlayback() {
     Pose first{{Point{-.32f, 0.f}, Point{.22f, 0.f}, Point{-.05f, .075f}}, {.9f, .2f, .2f, 1.f}, 1};
     Pose second = first;
@@ -292,6 +305,7 @@ void exercisePaintPlayback() {
     paint.aim({first});
     require(paint.cursor() && paint.cursor()->lifted && paint.reveal() == 0.f,
             "The brush placed paint before reaching its first stroke");
+    expectMotionPresets(paint, .09f);
     paint.advance(.15f, .55f);
     auto reveal = paint.reveal();
     require(reveal > 0.f && reveal < 1.f && !paint.cursor()->lifted, "The brush skipped the visible sweep");
@@ -334,6 +348,7 @@ void exerciseRetouchPlayback() {
     paint.reset({first, second});
     require(paint.beginRetouch({0, 1, improved}), "The retouch was not accepted by playback");
     require(paint.cursor()->lifted && paint.cursor()->eraser, "The eraser did not travel to the old stroke");
+    expectMotionPresets(paint, .22f);
     paint.advance(.34f, .55f);
     std::vector<PaintMark> marks;
     paint.marks(marks);

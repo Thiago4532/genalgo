@@ -10,6 +10,8 @@ if (readOnly) document.querySelector('.watch-link').hidden = true;
 const ranges = ['strokes', 'motion', 'search', 'opacity'];
 const actions = ['play', 'live', 'sequence', 'paint', 'full', 'reuse', 'keep-canvas', 'retouch', 'continuous',
   'eraser', 'eraser-size', 'fast', 'start-over', ...ranges];
+const motionPresets = element('motion-presets');
+const motionButtons = Array.from(motionPresets.querySelectorAll('button'));
 const pending = new Map();
 let socket, state;
 let connected = false;
@@ -113,8 +115,18 @@ function drawRange(name, value) {
   input.value = value;
   const fill = 100 * (input.value - input.min) / (input.max - input.min);
   input.style.setProperty('--fill', `${fill}%`);
-  const text = name === 'strokes' ? String(value) :
+  let text = name === 'strokes' ? String(value) :
     name === 'search' && value === 100 ? 'Unlimited' : `${value}%`;
+  if (name === 'motion') {
+    if (state?.playback === 2) {
+      const distance = (value - 55) / 20;
+      const rate = distance > 0 && distance < 1 ? 1 + distance : 2 ** distance;
+      text = `${Number(rate.toFixed(2))}×`;
+    }
+    input.setAttribute('aria-valuetext', text);
+    for (const button of motionButtons)
+      button.setAttribute('aria-pressed', String(!state?.fast && Number(button.dataset.motion) === value));
+  }
   element(`${name}-value`).textContent = text;
 }
 
@@ -129,7 +141,10 @@ function syncRanges() {
   for (const name of ranges) {
     const draft = pending.get(name);
     if (draft && draft.value === state[name] && !draft.timer) pending.delete(name);
-    if (pending.has(name)) continue;
+    if (pending.has(name)) {
+      if (name === 'motion') drawRange(name, draft.value);
+      continue;
+    }
     const value = name === 'search' ? (state.search === 0 ? 100 : Math.round(Math.log2(state.search) * 10)) : state[name];
     drawRange(name, value);
   }
@@ -145,6 +160,9 @@ function sync() {
   element('import').disabled = !canControl;
   for (const name of actions)
     element(name).disabled = !canControl || !active;
+  motionPresets.hidden = playback !== 2;
+  for (const button of motionButtons)
+    button.disabled = !canControl || !active;
   element('title').textContent = active?.label ?? 'Untitled';
   element('empty').hidden = !connected || !!active;
   const connection = element('connection');
@@ -234,18 +252,27 @@ function sendRange(name, draft) {
   }, 800);
 }
 
+function editRange(name, value, immediately = false) {
+  drawRange(name, value);
+  const draft = pending.get(name) ?? {};
+  draft.value = sliderSetting(name, value);
+  pending.set(name, draft);
+  if (immediately) sendRange(name, draft);
+  else if (!draft.timer) draft.timer = setTimeout(() => sendRange(name, draft), 80);
+}
+
 for (const name of ranges) {
   const input = element(name);
-  input.addEventListener('input', () => {
-    const value = input.valueAsNumber;
-    drawRange(name, value);
-    const draft = pending.get(name) ?? {};
-    draft.value = sliderSetting(name, value);
-    pending.set(name, draft);
-    if (!draft.timer) draft.timer = setTimeout(() => sendRange(name, draft), 80);
-  });
+  input.addEventListener('input', () => editRange(name, input.valueAsNumber));
   input.addEventListener('change', () => {
     if (pending.has(name)) sendRange(name, pending.get(name));
+  });
+}
+
+for (const button of motionButtons) {
+  button.addEventListener('click', () => {
+    if (state.fast) send('fast', 0);
+    editRange('motion', Number(button.dataset.motion), true);
   });
 }
 

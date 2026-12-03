@@ -158,6 +158,8 @@ h2 { font-size: 15px; letter-spacing: -.015em; margin: 0; font-weight: 680; }
 .slider { margin: 17px 0 0; }
 .slider > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 6px; font-size: 13px; }
 .slider output { color: var(--accent); font-size: 12px; font-variant-numeric: tabular-nums; }
+#motion-presets { display: grid; gap: 3px; margin: 5px 0 0; }
+#motion-presets button { padding: 5px 4px; font-size: 12px; }
 input[type="range"] {
   appearance: none;
   display: block;
