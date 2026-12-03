@@ -19,6 +19,11 @@ struct Pose {
 
 using Drawing = std::vector<Pose>;
 
+struct PaintEdit {
+    std::size_t from, to;
+    Pose stroke;
+};
+
 // Scene coordinates are centered on the canvas and use its height as the unit on both axes.
 struct ImageFrame {
     f32 width = 0;

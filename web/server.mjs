@@ -53,6 +53,7 @@ const controls = {
   playback: () => [0, 2],
   keepCanvas: () => [0, 1],
   restart: () => [1, 1],
+  retouch: () => [0, 1],
   full: () => [0, 1],
   reuse: () => [0, 1],
 };

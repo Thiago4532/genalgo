@@ -17,7 +17,8 @@ f32 ease(f32 t) {
     return t * t * (3.f - 2.f * t);
 }
 
-void stamp(PaintSurface& surface, Pose pose, f32 reveal) {
+void stamp(PaintSurface& surface, PaintMark mark) {
+    auto pose = *mark.stroke;
     for (auto& p : pose.vertices) {
         auto uv = PaintSurface::frame.toImage(p);
         p = {uv.x * PaintSurface::width - .5f, uv.y * PaintSurface::height - .5f};
@@ -28,15 +29,16 @@ void stamp(PaintSurface& surface, Pose pose, f32 reveal) {
     for (i32 y = bounds.top; y <= bounds.bottom; ++y) {
         for (i32 x = bounds.left; x <= bounds.right; ++x) {
             Point p{f32(x), f32(y)};
-            auto mark = shape.sample(p);
-            if (mark.alpha <= 0.f)
+            auto sample = shape.sample(p);
+            if (sample.alpha <= 0.f)
                 continue;
             auto d = p - shape.start;
             auto u = (d.x * shape.axis.x + d.y * shape.axis.y) * shape.inverseLengthSquared;
-            auto edge = reveal >= 1.f ? 1.f : ease((reveal - u + .025f) / .05f);
-            auto alpha = pose.rgba[3] * mark.alpha * edge;
+            auto along = mark.backwards ? 1.f - u : u;
+            auto edge = mark.visible >= 1.f ? 1.f : ease((mark.visible - along + .025f) / .05f);
+            auto alpha = pose.rgba[3] * sample.alpha * edge;
             auto& pixel = surface.pixels[y * PaintSurface::width + x];
-            pixel = pixel + (mark.pigment(color) - pixel) * alpha;
+            pixel = pixel + (sample.pigment(color) - pixel) * alpha;
         }
     }
 }
@@ -60,10 +62,15 @@ void PaintPlayback::reset(Drawing ready) {
     plan = std::move(ready);
     painted = plan.size();
     elapsed = 0.f;
+    last.reset();
+    edit.reset();
+    erasing = false;
+    if (!plan.empty())
+        remember(plan.back());
 }
 
 void PaintPlayback::aim(Drawing next) {
-    if (next.size() < painted)
+    if (edit || next.size() < painted)
         return;
     // Finished ink belongs to the playback, even when a new search publishes the same prefix.
     std::copy_n(plan.begin(), painted, next.begin());
@@ -72,33 +79,67 @@ void PaintPlayback::aim(Drawing next) {
     plan = std::move(next);
 }
 
+bool PaintPlayback::beginRetouch(PaintEdit next) {
+    if (painting() || next.from >= painted || next.to >= painted || plan[next.from].id != next.stroke.id)
+        return false;
+    edit = std::move(next);
+    erasing = true;
+    elapsed = 0.f;
+    return true;
+}
+
+void PaintPlayback::remember(Pose const& pose) {
+    last = BrushTravel{pose.vertices[1], pose.vertices[1] - pose.vertices[0]};
+}
+
 Pose const* PaintPlayback::painting() const {
+    if (edit)
+        return erasing ? &plan[edit->from] : &edit->stroke;
     return painted < plan.size() ? &plan[painted] : nullptr;
 }
 
 Point<f32> PaintPlayback::origin() const {
-    return painted ? plan[painted - 1].vertices[1] : painting()->vertices[0] - Point(.025f, .025f);
+    return last ? last->end : painting()->vertices[0] - Point(.025f, .025f);
 }
 
 f32 PaintPlayback::travelTime() const {
-    return std::clamp(distance(origin(), painting()->vertices[0]) * .14f, .028f, .115f);
+    auto path = distance(origin(), painting()->vertices[0]);
+    return edit ? std::clamp(path * .19f, .115f, .23f) : std::clamp(path * .14f, .028f, .115f);
 }
 
 f32 PaintPlayback::strokeTime() const {
     auto const& pose = *painting();
     auto length = distance(pose.vertices[0], pose.vertices[1]);
+    if (edit)
+        return std::clamp((erasing ? .29f : .25f) + .90f * length, .25f, .57f);
     return pose.tip == BrushTip::dab ? .053f + .34f * length : std::clamp(.062f + .83f * length, .065f, .27f);
 }
 
 void PaintPlayback::advance(f32 seconds, f32 motion) {
     if (!painting())
         return;
-    elapsed += seconds * std::exp2(5.f * (motion - .55f));
+    auto rate = std::exp2(5.f * (motion - .55f));
+    elapsed += seconds * (edit ? std::min(rate, 1.65f) : rate);
+    if (edit) {
+        if (elapsed < travelTime() + strokeTime())
+            return;
+        remember(*painting());
+        elapsed = 0.f;
+        if (erasing) {
+            erasing = false;
+        } else {
+            plan.erase(plan.begin() + edit->from);
+            plan.insert(plan.begin() + edit->to, std::move(edit->stroke));
+            edit.reset();
+        }
+        return;
+    }
     while (painting()) {
         auto duration = travelTime() + strokeTime();
         if (elapsed < duration)
             return;
         elapsed -= duration;
+        remember(*painting());
         ++painted;
     }
     elapsed = 0.f;
@@ -122,28 +163,56 @@ std::optional<PaintCursor> PaintPlayback::cursor() const {
     auto position = lifted ? origin() + (shape.start - origin()) * progress :
         shape.start + shape.axis * reveal() + shape.normal * (.22f * shape.radius * std::sin(pi * reveal()));
     auto direction = shape.axis;
-    if (lifted && painted) {
-        auto previous = plan[painted - 1].vertices[1] - plan[painted - 1].vertices[0];
-        auto from = std::atan2(previous.y, previous.x), to = std::atan2(direction.y, direction.x);
+    if (lifted && last) {
+        auto from = std::atan2(last->direction.y, last->direction.x), to = std::atan2(direction.y, direction.x);
         auto angle = from + std::remainder(to - from, 2.f * pi) * progress;
         direction = {std::cos(angle), std::sin(angle)};
     }
-    return PaintCursor{position, direction, pose->rgba, shape.radius, lifted};
+    return PaintCursor{position, direction, pose->rgba, shape.radius, lifted, erasing};
+}
+
+void PaintPlayback::marks(std::vector<PaintMark>& visible) const {
+    visible.clear();
+    auto revealed = reveal();
+    if (!edit) {
+        for (auto const& pose : finished())
+            visible.push_back({&pose, 1.f});
+        if (revealed > 0.f)
+            visible.push_back({painting(), revealed});
+    } else if (erasing) {
+        for (std::size_t i = 0; i < painted; ++i) {
+            if (i != edit->from)
+                visible.push_back({&plan[i], 1.f});
+            else if (revealed < 1.f)
+                visible.push_back({&plan[i], 1.f - revealed, true});
+        }
+    } else {
+        auto source = std::size_t(0);
+        for (std::size_t i = 0; i < painted; ++i) {
+            if (i == edit->to) {
+                if (revealed > 0.f)
+                    visible.push_back({&edit->stroke, revealed});
+            } else {
+                if (source == edit->from)
+                    ++source;
+                visible.push_back({&plan[source++], 1.f});
+            }
+        }
+    }
 }
 
 std::shared_ptr<PaintSurface const> PaintPlayback::freeze(std::shared_ptr<PaintSurface const> const& previous) const {
-    auto activeReveal = reveal();
-    if (!painted && activeReveal <= 0.f)
+    std::vector<PaintMark> visible;
+    marks(visible);
+    if (visible.empty())
         return previous;
     auto surface = std::make_shared<PaintSurface>();
     if (previous)
         surface->pixels = previous->pixels;
     else
         surface->pixels.assign(PaintSurface::width * PaintSurface::height, Vec3f(0.f, 0.f, 0.f));
-    for (auto const& pose : finished())
-        stamp(*surface, pose, 1.f);
-    if (activeReveal > 0.f)
-        stamp(*surface, *painting(), activeReveal);
+    for (auto mark : visible)
+        stamp(*surface, mark);
     return surface;
 }
 

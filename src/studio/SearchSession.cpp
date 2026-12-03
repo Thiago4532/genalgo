@@ -136,6 +136,7 @@ struct Run {
     virtual Drawing drawing() const = 0;
     virtual bool canStep(bool reuse) const = 0;
     virtual void step(bool reuse) = 0;
+    virtual std::optional<PaintEdit> retouch() { return {}; }
 
     ImageFrame frame;
     std::optional<Drawing> waypoint;
@@ -185,6 +186,7 @@ struct BrushRun final : Run {
 
     Drawing drawing() const override { return search.drawing(); }
     bool canStep(bool reuse) const override { return first || search.canStep(reuse); }
+    std::optional<PaintEdit> retouch() override { return search.retouch(); }
 
     void step(bool reuse) override {
         changed |= search.canStep(reuse) && search.step(reuse);
@@ -218,6 +220,7 @@ void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visi
         pending = Target{revision, std::move(image), std::move(visible), canvasAspect, limits, reconfigured, std::move(backdrop)};
         urgent.reset();
         updates.clear();
+        retouchRequested = false;
     }
     wake.notify_one();
 }
@@ -238,6 +241,16 @@ void SearchSession::setLayerReuse(bool reuse) {
     {
         std::lock_guard lock(mutex);
         reuseLayers.store(reuse, std::memory_order_relaxed);
+    }
+    wake.notify_one();
+}
+
+void SearchSession::requestRetouch(u64 revision) {
+    {
+        std::lock_guard lock(mutex);
+        if (requested != revision)
+            return;
+        retouchRequested = true;
     }
     wake.notify_one();
 }
@@ -277,17 +290,20 @@ void SearchSession::work(EngineFactory createEngine) {
     constexpr auto publishPeriod = 20ms;
     constexpr auto appearanceUpdatePeriod = 150ms;
     constexpr auto never = Clock::time_point::max();
+    constexpr unsigned maxRetouchAttempts = 128;
     std::unique_ptr<Run> run;
     std::unique_ptr<FitnessEngine> engine;
     std::filesystem::path loadedImage;
     u32 nextId = 1;
     u64 revision = 0;
     Clock::time_point lastRound{};
+    unsigned retouchAttempts = 0;
     globalRNG.seed(globalCfg.seed);
 
     for (;;) {
         try {
             std::optional<Target> next;
+            bool doRetouch = false;
             {
                 std::unique_lock lock(mutex);
                 if (stop)
@@ -298,7 +314,7 @@ void SearchSession::work(EngineFactory createEngine) {
                     const auto now = Clock::now();
                     auto nextUpdate = never;
                     auto nextRound = never;
-                    const bool canStep = run && run->canStep(reuseLayers.load(std::memory_order_relaxed));
+                    const bool canStep = run && (retouchRequested || run->canStep(reuseLayers.load(std::memory_order_relaxed)));
                     if (run) {
                         if (run->changed)
                             nextUpdate = paused || !canStep ? now :
@@ -333,11 +349,13 @@ void SearchSession::work(EngineFactory createEngine) {
                         continue;
                     }
                     lastRound = now;
+                    doRetouch = retouchRequested;
                 }
             }
 
             if (next) {
                 run.reset();
+                retouchAttempts = 0;
                 revision = next->revision;
                 const auto cancelled = [this, revision] {
                     std::lock_guard lock(mutex);
@@ -382,6 +400,17 @@ void SearchSession::work(EngineFactory createEngine) {
                         urgent = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,
                                         .reconfigured = true};
                 }
+            } else if (doRetouch) {
+                auto edit = run->retouch();
+                if (edit || ++retouchAttempts >= maxRetouchAttempts) {
+                    retouchAttempts = 0;
+                    std::lock_guard lock(mutex);
+                    if (revision == requested && retouchRequested) {
+                        retouchRequested = false;
+                        urgent = Update{.revision = revision, .aspect = imageAspect(),
+                                        .edit = std::move(edit), .retouchComplete = true};
+                    }
+                }
             } else {
                 run->step(reuseLayers.load(std::memory_order_relaxed));
             }
@@ -391,6 +420,7 @@ void SearchSession::work(EngineFactory createEngine) {
             engine.reset();
             std::lock_guard lock(mutex);
             if (revision == requested) {
+                retouchRequested = false;
                 updates.clear();
                 urgent = Update{.revision = revision, .best = std::nullopt, .failed = true};
             }

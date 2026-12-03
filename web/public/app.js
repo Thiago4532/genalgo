@@ -7,7 +7,7 @@ document.documentElement.classList.toggle('spectator', readOnly);
 if (readOnly) document.querySelector('.watch-link').hidden = true;
 
 const ranges = ['strokes', 'motion', 'search', 'opacity'];
-const actions = ['play', 'live', 'sequence', 'paint', 'full', 'reuse', 'keep-canvas', 'start-over', ...ranges];
+const actions = ['play', 'live', 'sequence', 'paint', 'full', 'reuse', 'keep-canvas', 'retouch', 'start-over', ...ranges];
 const pending = new Map();
 let socket, state;
 let connected = false;
@@ -94,7 +94,7 @@ function sync() {
   updateGallery();
   const active = state?.images[state.active];
   const playback = state?.playback ?? Number(Boolean(state?.sequence));
-  const finished = playback === 2 && state.count >= state.strokes;
+  const finished = playback === 2 && state.count >= state.strokes && !state.retouching;
   const canControl = connected && !unavailable && !readOnly;
   element('import').disabled = !canControl;
   for (const name of actions)
@@ -104,7 +104,8 @@ function sync() {
   const connection = element('connection');
   connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused && !finished);
   connection.textContent = !connected ? 'Connecting' : unavailable || state?.status === 'failed' ? 'Search unavailable' :
-    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : finished ? 'Finished' : active ? 'Painting' : 'Ready';
+    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : state?.retouching ? 'Retouching' :
+    finished ? 'Finished' : active ? 'Painting' : 'Ready';
   if (!state) return;
   element('layers').textContent = active ? `${state.count} / ${state.strokes} strokes` : '';
   if (!uploads) element('notice').textContent = state.notice;
@@ -112,6 +113,8 @@ function sync() {
   element('paint').hidden = state.playback === undefined;
   element('paint-controls').hidden = playback !== 2;
   element('keep-canvas').checked = Boolean(state.keepCanvas);
+  element('retouch').hidden = state.retouch === undefined;
+  element('retouch').setAttribute('aria-pressed', String(Boolean(state.retouch)));
   element('reuse-row').hidden = state.reuse === undefined || playback === 2;
   element('reuse').checked = Boolean(state.reuse);
   for (const [mode, name] of ['live', 'sequence', 'paint'].entries())
@@ -199,6 +202,7 @@ for (const [mode, name] of ['live', 'sequence', 'paint'].entries())
   element(name).addEventListener('click', () => send(state?.playback === undefined ? 'sequence' : 'playback', mode));
 element('keep-canvas').addEventListener('change', (event) => send('keepCanvas', Number(event.target.checked)));
 element('start-over').addEventListener('click', () => send('restart', 1));
+element('retouch').addEventListener('click', () => send('retouch', Number(!state.retouch)));
 element('full').addEventListener('change', (event) => send('full', Number(event.target.checked)));
 element('reuse').addEventListener('change', (event) => send('reuse', Number(event.target.checked)));
 document.addEventListener('keydown', (event) => {

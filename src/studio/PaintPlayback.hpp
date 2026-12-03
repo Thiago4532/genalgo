@@ -20,13 +20,23 @@ struct PaintCursor {
     std::array<f32, 4> rgba;
     f32 radius;
     bool lifted;
+    bool eraser;
+};
+
+struct PaintMark {
+    Pose const* stroke;
+    f32 visible;
+    bool backwards = false;
 };
 
 class PaintPlayback {
 public:
     void reset(Drawing painted = {});
     void aim(Drawing next);
+    bool beginRetouch(PaintEdit edit);
     void advance(f32 seconds, f32 motion);
+    void marks(std::vector<PaintMark>& visible) const;
+    bool retouching() const { return edit.has_value(); }
 
     std::span<Pose const> finished() const { return std::span(plan).first(painted); }
     Drawing committed() const { return {finished().begin(), finished().end()}; }
@@ -40,10 +50,18 @@ private:
     Point<f32> origin() const;
     f32 travelTime() const;
     f32 strokeTime() const;
+    void remember(Pose const& pose);
+
+    struct BrushTravel {
+        Point<f32> end, direction;
+    };
 
     Drawing plan;
     std::size_t painted = 0;
     f32 elapsed = 0.f;
+    std::optional<BrushTravel> last;
+    std::optional<PaintEdit> edit;
+    bool erasing = false;
 };
 
 } // namespace genalgo::studio

@@ -19,10 +19,12 @@ function webglPainter(gl) {
     layout (location = 4) in vec2 corner;
     layout (location = 5) in float brushIndex;
     layout (location = 6) in float paintRemaining;
+    layout (location = 7) in float paintBackwards;
     out vec4 color;
     out vec2 uv;
     flat out mediump int tip;
     flat out mediump float remaining;
+    flat out mediump float backwards;
     void main() {
       vec2 axis = b - a;
       vec2 normal = vec2(-axis.y, axis.x) / max(length(axis), 0.000001);
@@ -33,6 +35,7 @@ function webglPainter(gl) {
       uv = corner;
       tip = int(brushIndex);
       remaining = paintRemaining;
+      backwards = paintBackwards;
     }
   `);
   const fragment = compile(gl, gl.FRAGMENT_SHADER, `#version 300 es
@@ -42,12 +45,14 @@ function webglPainter(gl) {
     in vec2 uv;
     flat in mediump int tip;
     flat in mediump float remaining;
+    flat in mediump float backwards;
     out vec4 outputColor;
     void main() {
       vec2 mark = texture(brush, vec3(uv, float(tip))).rg;
       vec3 tint = mark.g < 0.5 ? vec3(0.055, 0.074, 0.115) : vec3(1.0, 0.88, 0.66);
       vec3 pigment = mix(color.rgb, tint, abs(mark.g - 0.5) * 0.48);
-      float reveal = remaining > 0.0 ? smoothstep(uv.x - 0.025, uv.x + 0.025, 1.0 - remaining) : 1.0;
+      float along = backwards > 0.5 ? 1.0 - uv.x : uv.x;
+      float reveal = remaining > 0.0 ? smoothstep(along - 0.025, along + 0.025, 1.0 - remaining) : 1.0;
       outputColor = vec4(pigment, color.a * mark.r * reveal);
     }
   `);
@@ -79,6 +84,9 @@ function webglPainter(gl) {
   gl.enableVertexAttribArray(6);
   gl.vertexAttribPointer(6, 1, gl.UNSIGNED_BYTE, true, stride, 29);
   gl.vertexAttribDivisor(6, 1);
+  gl.enableVertexAttribArray(7);
+  gl.vertexAttribPointer(7, 1, gl.UNSIGNED_BYTE, false, stride, 30);
+  gl.vertexAttribDivisor(7, 1);
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -166,8 +174,9 @@ function canvasPainter(context) {
         context.setTransform(dx * scaleX, dy * height, nx * 2 * radius * scaleX, ny * 2 * radius * height,
           (x - nx * radius) * scaleX + width * .5, (y - ny * radius + .5) * height);
         const reveal = 1 - data.getUint8(offset + 29) / 255;
+        const first = data.getUint8(offset + 30) ? 1 - reveal : 0;
         if (reveal > 0)
-          context.drawImage(stamp, 0, 0, stamp.width * reveal, stamp.height, 0, 0, reveal, 1);
+          context.drawImage(stamp, stamp.width * first, 0, stamp.width * reveal, stamp.height, first, 0, reveal, 1);
         context.restore();
       }
     },
@@ -197,12 +206,13 @@ export function drawingCanvas(canvas, cursor) {
       painter.draw(latest, width, height);
       cursor.hidden = !brushPosition;
       if (brushPosition) {
-        const { x, y, angle, radius, ink, lifted } = brushPosition;
+        const { x, y, angle, radius, ink, lifted, eraser } = brushPosition;
         const scale = (lifted ? 1.13 : 1) * Math.max(.7, Math.min(1.45, .66 + radius * canvas.clientHeight / 38));
         cursor.style.left = `${(x / aspect + .5) * 100}%`;
         cursor.style.top = `${(y + .5) * 100}%`;
         cursor.style.transform = `translate(-4px, -50%) rotate(${angle + Math.PI + (lifted ? .16 : 0)}rad) scale(${scale})`;
         cursor.style.opacity = lifted ? '.65' : '1';
+        cursor.toggleAttribute('data-eraser', eraser);
         cursor.style.setProperty('--brush-ink', `rgb(${ink[0]}, ${ink[1]}, ${ink[2]})`);
       }
     });
@@ -238,7 +248,7 @@ export function drawingCanvas(canvas, cursor) {
         const x = record.getFloat32(0, true), y = record.getFloat32(4, true);
         const angle = Math.atan2(record.getFloat32(12, true) - y, record.getFloat32(8, true) - x);
         brushPosition = { x, y, angle, radius: record.getFloat32(16, true), ink: new Uint8Array(frame, end + 24, 3),
-          lifted: record.getUint8(29) !== 0 };
+          lifted: record.getUint8(29) !== 0, eraser: record.getUint8(30) !== 0 };
         frame = frame.slice(0, end);
       }
     }

@@ -102,6 +102,7 @@ h1 {
 #paint-cursor span:nth-child(1) { left: 0; width: 16px; height: 13px; border-radius: 75% 8% 8% 75%; background: linear-gradient(180deg, #e7c89888, #33201788), var(--brush-ink, #977363); }
 #paint-cursor span:nth-child(2) { left: 14px; width: 12px; height: 12px; border-radius: 2px; background: linear-gradient(180deg, #e3e4dc, #888b81 45%, #d1d0c4 58%, #5a6057); }
 #paint-cursor span:nth-child(3) { left: 25px; width: 33px; height: 8px; border-radius: 1px 80% 80% 1px; background: linear-gradient(180deg, #c2854c, #70421f 60%, #3f2512); }
+#paint-cursor[data-eraser] span:nth-child(1) { height: 15px; width: 17px; border-radius: 4px 3px 5px 7px; background: linear-gradient(155deg, #fff6dd, #c5b894 52%, #a18b68); }
 .canvas-message { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; color: var(--subtle); font-size: 14px; }
 .work-footer { display: flex; gap: 16px; justify-content: space-between; min-height: 32px; padding-top: 10px; color: var(--subtle); font-size: 12px; }
 #layers { font-variant-numeric: tabular-nums; }
@@ -142,8 +143,10 @@ h2 { font-size: 15px; letter-spacing: -.015em; margin: 0; font-weight: 680; }
 }
 
 .segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid #363e32; border-radius: 8px; background: #1b201a; padding: 3px; gap: 3px; }
-#paint-controls { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; margin-top: 12px; }
+#paint-controls { display: grid; gap: 10px; margin-top: 12px; }
 #paint-controls .switch-row { border: 0; margin: 0; padding: 0; }
+.paint-actions { display: flex; justify-content: space-between; gap: 8px; }
+#retouch[aria-pressed="true"] { border-color: #8ea374; color: var(--accent); }
 .segmented button { border: 0; border-radius: 5px; padding: 8px; color: var(--subtle); background: transparent; font-size: 13px; font-weight: 620; }
 .segmented button[aria-pressed="true"] { background: var(--accent); color: #203018; opacity: 1; }
 .segmented button[aria-pressed="false"]:hover:not(:disabled) { color: #fff; background: #2a3227; }

@@ -30,6 +30,8 @@ public:
         bool failed = false;
         bool reconfigured = false;
         bool appearanceOnly = false;
+        std::optional<PaintEdit> edit;
+        bool retouchComplete = false;
     };
 
     explicit SearchSession(EngineFactory createEngine, bool reuse = false, bool brush = false);
@@ -39,6 +41,7 @@ public:
               DrawingLimits limits, bool reconfigured = false, std::shared_ptr<PaintSurface const> backdrop = {});
     void pace(bool pause, unsigned maxRoundsPerSecond, bool sequence);
     void setLayerReuse(bool reuse);
+    void requestRetouch(u64 revision);
     std::optional<Update> takeUpdate(bool readyForNext);
 
 private:
@@ -65,6 +68,7 @@ private:
     bool paused = false;
     unsigned speed = 0;
     bool sequence = false;
+    bool retouchRequested = false;
     const bool brush;
     std::atomic<bool> reuseLayers;
     std::thread worker;

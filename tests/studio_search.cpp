@@ -317,6 +317,44 @@ void exercisePaintPlayback() {
     auto original = appendOnly.drawing();
     require(original.size() == 2 && !appendOnly.canStep(true) && !appendOnly.step(true),
             "An append-only painting tried to reuse a completed stroke at its limit");
+    auto edit = appendOnly.retouch();
+    require(edit && edit->from == 0 && edit->to == 0 && edit->stroke.id == first.id && appendOnly.drawing().size() == 2,
+            "An explicit retouch did not improve the capped painting");
+}
+
+void exerciseRetouchPlayback() {
+    Pose first{{Point{-.30f, 0.f}, Point{.26f, 0.f}, Point{-.02f, .08f}}, {.9f, .2f, .15f, 1.f}, 1};
+    Pose second = first;
+    second.id = 2;
+    for (auto& point : second.vertices)
+        point.y += .24f;
+    Pose improved = first;
+    improved.rgba = {.15f, .25f, .9f, 1.f};
+    PaintPlayback paint;
+    paint.reset({first, second});
+    require(paint.beginRetouch({0, 1, improved}), "The retouch was not accepted by playback");
+    require(paint.cursor()->lifted && paint.cursor()->eraser, "The eraser did not travel to the old stroke");
+    paint.advance(.34f, .55f);
+    std::vector<PaintMark> marks;
+    paint.marks(marks);
+    require(marks.size() == 2 && marks[0].backwards && marks[0].visible > 0.f && marks[0].visible < 1.f &&
+                !paint.cursor()->lifted && paint.cursor()->eraser,
+            "The original mark did not erase progressively");
+    auto partial = paint.freeze({});
+    require(partial && partial->sample({-.18f, 0.f}).x < .01f && partial->sample({.09f, 0.f}).x > .1f,
+            "Freezing the canvas retained the wrong side of a partially erased mark");
+    paint.advance(1.f, 1.f);
+    paint.marks(marks);
+    require(marks.size() == 1 && marks[0].stroke->id == second.id && paint.cursor()->lifted && !paint.cursor()->eraser,
+            "The new stroke started before the erase finished");
+    paint.advance(.25f, .55f);
+    paint.marks(marks);
+    require(marks.size() == 2 && marks.back().stroke->id == first.id && !marks.back().backwards && marks.back().visible < 1.f,
+            "The new stroke did not repaint the selected layer progressively");
+    paint.advance(1.f, 1.f);
+    require(!paint.retouching() && paint.count() == 2 && paint.finished()[0].id == second.id &&
+                paint.finished()[1].rgba == improved.rgba,
+            "After retouching, the finished painting did not match the accepted edit");
 }
 
 } // namespace
@@ -330,6 +368,7 @@ int main(int argc, char** argv) {
         exerciseBrush(argv[1]);
         exerciseBrushLayers();
         exercisePaintPlayback();
+        exerciseRetouchPlayback();
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         return 1;

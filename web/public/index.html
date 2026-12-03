@@ -60,7 +60,10 @@
         </div>
         <div id="paint-controls" hidden>
           <label class="switch-row">Keep canvas <input id="keep-canvas" type="checkbox" role="switch" checked disabled></label>
-          <button id="start-over" class="quiet-button" type="button" disabled>Start over</button>
+          <div class="paint-actions">
+            <button id="retouch" class="quiet-button" type="button" aria-pressed="true" disabled hidden>Retouch</button>
+            <button id="start-over" class="quiet-button" type="button" disabled>Start over</button>
+          </div>
         </div>
         <div class="slider">
           <div><label for="strokes">Brush strokes</label><output for="strokes" id="strokes-value">450</output></div>

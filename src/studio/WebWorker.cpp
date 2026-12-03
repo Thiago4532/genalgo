@@ -40,7 +40,7 @@ u8 colorByte(f32 value) {
 }
 
 void writeMark(std::string& frame, std::array<Point<f32>, 3> const& points,
-               std::array<f32, 4> const& rgba, u8 style, u8 progress) {
+               std::array<f32, 4> const& rgba, u8 style, u8 progress, bool backwards = false) {
     for (auto p : points) {
         frame.append(reinterpret_cast<char const*>(&p.x), sizeof(p.x));
         frame.append(reinterpret_cast<char const*>(&p.y), sizeof(p.y));
@@ -49,7 +49,8 @@ void writeMark(std::string& frame, std::array<Point<f32>, 3> const& points,
         frame.push_back(static_cast<char>(colorByte(channel)));
     frame.push_back(static_cast<char>(style));
     frame.push_back(static_cast<char>(progress));
-    frame.append(2, '\0');
+    frame.push_back(static_cast<char>(backwards));
+    frame.push_back('\0');
 }
 
 struct Command {
@@ -103,12 +104,7 @@ public:
             auto seconds = std::min(.05f, std::chrono::duration<f32>(now - previous).count());
             previous = now;
             if (playback == Playback::paint) {
-                if (!paused)
-                    paint.advance(seconds, motion / 100.f);
-                if (acceptedCount != paint.count()) {
-                    acceptedCount = paint.count();
-                    publishState();
-                }
+                advancePaint(seconds);
             } else {
                 animation.advance(seconds, motionFrequency(motion / 100.f), playback == Playback::sequence);
             }
@@ -119,6 +115,22 @@ public:
     }
 
 private:
+    void advancePaint(f32 seconds) {
+        auto wasRetouching = retouchPending || paint.retouching();
+        if (!paused) {
+            paint.advance(seconds, motion / 100.f);
+            if (!paint.painting() && !retouchPending && !retouchSettled && retouch && status == "running" &&
+                paint.count() >= std::size_t(strokeLimit)) {
+                retouchPending = true;
+                session.requestRetouch(revision);
+            }
+        }
+        if (acceptedCount != paint.count() || wasRetouching != (retouchPending || paint.retouching())) {
+            acceptedCount = paint.count();
+            publishState();
+        }
+    }
+
     void select(std::size_t index) {
         if (playback == Playback::paint)
             beginPaint(keepCanvas);
@@ -180,7 +192,7 @@ private:
             beginPaint(keepCanvas);
         } else if (leavingPaint) {
             auto visible = paint.committed();
-            if (paint.reveal() > 0.f)
+            if (!paint.retouching() && paint.reveal() > 0.f)
                 visible.push_back(*paint.painting());
             acceptedCount = visible.size();
             animation.reset(visible);
@@ -197,6 +209,7 @@ private:
     void reopen(bool reconfigured = false) {
         if (!active)
             return;
+        retouchPending = retouchSettled = false;
         Drawing visible;
         auto painting = playback == Playback::paint;
         if (painting) {
@@ -244,6 +257,11 @@ private:
             setPlayback(cmd.number(0, 1) ? Playback::sequence : Playback::live);
         } else if (cmd.name == "keepCanvas") {
             keepCanvas = cmd.number(0, 1);
+        } else if (cmd.name == "retouch") {
+            retouch = cmd.number(0, 1);
+            retouchSettled = false;
+            if (!retouch && retouchPending)
+                reopen(true);
         } else if (cmd.name == "restart" && active && playback == Playback::paint) {
             beginPaint(false);
             paused = false;
@@ -316,6 +334,20 @@ private:
             if (update->failed) {
                 status = "failed";
                 notice = "Could not start the search";
+                retouchPending = false;
+                stateChanged = true;
+            } else if (update->retouchComplete && playback == Playback::paint) {
+                retouchPending = false;
+                retouchSettled = !update->edit;
+                if (update->edit) {
+                    auto placement = ImageFrame::fit(canvasAspect, update->aspect);
+                    for (auto& p : update->edit->stroke.vertices)
+                        p = placement.toScene(p);
+                    if (!paint.beginRetouch(std::move(*update->edit))) {
+                        reopen(true);
+                        retouchSettled = true;
+                    }
+                }
                 stateChanged = true;
             } else if (update->best) {
                 auto placement = ImageFrame::fit(canvasAspect, update->aspect);
@@ -350,6 +382,7 @@ private:
                 .add("motion", motion).add("opacity", opacity).add("search", searchSpeed)
                 .add("paused", int(paused)).add("sequence", int(playback == Playback::sequence)).add("full", int(full))
                 .add("playback", static_cast<i32>(playback)).add("keepCanvas", int(keepCanvas)).add("backdrop", backdropId)
+                .add("retouch", int(retouch)).add("retouching", int(retouchPending || paint.retouching()))
                 .add("reuse", int(reuse))
                 .add("images", [&](JSONSerializerState& json) {
                     auto list = json.serialize_array();
@@ -368,18 +401,16 @@ private:
     void publishFrame() {
         frame.clear();
         if (playback == Playback::paint) {
-            auto append = [&](Pose const& pose, f32 revealed) {
-                writeMark(frame, pose.vertices, pose.rgba, brushTextureIndex(pose.tip, pose.variant), colorByte(1.f - revealed));
-            };
-            for (auto const& pose : paint.finished())
-                append(pose, 1.f);
-            auto revealed = paint.reveal();
-            if (revealed > 0.f)
-                append(*paint.painting(), revealed);
+            paint.marks(marks);
+            for (auto mark : marks) {
+                auto const& pose = *mark.stroke;
+                writeMark(frame, pose.vertices, pose.rgba, brushTextureIndex(pose.tip, pose.variant),
+                          colorByte(1.f - mark.visible), mark.backwards);
+            }
             if (auto cursor = paint.cursor()) {
                 // The final record carries the brush tip and pen-up state instead of paint.
                 writeMark(frame, {cursor->position, cursor->position + cursor->direction, Point(cursor->radius, 0.f)},
-                          cursor->rgba, 255, static_cast<u8>(cursor->lifted));
+                          cursor->rgba, 255, static_cast<u8>(cursor->lifted), cursor->eraser);
             }
         } else {
             animation.captureVertices(vertices);
@@ -405,6 +436,7 @@ private:
     std::string_view status = "empty";
     std::string notice, commands, frame, sentFrame;
     std::vector<CanvasVertex> vertices;
+    std::vector<PaintMark> marks;
     u64 revision = 0;
     std::shared_ptr<PaintSurface const> backdrop;
     u32 backdropSerial = 0, backdropId = 0;
@@ -416,6 +448,7 @@ private:
     Playback playback = Playback::live;
     bool paused = false, full = false, keepCanvas = true;
     bool reuse = true;
+    bool retouch = true, retouchPending = false, retouchSettled = false;
 };
 
 } // namespace

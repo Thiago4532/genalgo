@@ -20,6 +20,7 @@ public:
     bool canStep(bool reuse) const;
     bool step(bool reuse);
     Drawing drawing() const;
+    std::optional<PaintEdit> retouch();
 
 private:
     struct Stroke {
@@ -43,6 +44,7 @@ private:
     f64 fit(Stroke& stroke, i32 stride, bool sameDepth) const;
     bool place(std::optional<std::size_t> replace);
     bool refine(std::size_t index);
+    Pose toImage(Pose pose) const;
     f32 randomBetween(f32 low, f32 high);
 
     const i32 width, height, limit;

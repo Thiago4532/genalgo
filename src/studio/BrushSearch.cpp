@@ -52,8 +52,7 @@ BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame pla
         pixels(frame, 1, [&](i32 x, i32 y) {
             canvas[y * width + x] = backdrop->sample(placement.toScene({(x + .5f) / width, (y + .5f) / height}));
         });
-        if (!appendOnly)
-            backing = canvas;
+        backing = canvas;
     }
 
     for (auto pose : seed) {
@@ -94,13 +93,15 @@ bool BrushSearch::canStep(bool reuse) const {
 Drawing BrushSearch::drawing() const {
     Drawing result;
     result.reserve(strokes.size());
-    for (auto const& stroke : strokes) {
-        auto pose = stroke.pose;
-        for (auto& p : pose.vertices)
-            p = {(p.x + .5f) / width, (p.y + .5f) / height};
-        result.push_back(pose);
-    }
+    for (auto const& stroke : strokes)
+        result.push_back(toImage(stroke.pose));
     return result;
+}
+
+Pose BrushSearch::toImage(Pose pose) const {
+    for (auto& p : pose.vertices)
+        p = {(p.x + .5f) / width, (p.y + .5f) / height};
+    return pose;
 }
 
 BrushSample BrushSearch::Stroke::sample(i32 x, i32 y) const {
@@ -441,17 +442,27 @@ bool BrushSearch::step(bool reuse) {
         return place({});
     if (!reuse || appendOnly)
         return false;
+    return retouch().has_value();
+}
+
+std::optional<PaintEdit> BrushSearch::retouch() {
+    if (strokes.empty())
+        return {};
     auto turn = refinement++;
     if (turn % 5 != 4) {
         // One sweep covers the broad underpainting as well as recent detail.
         auto index = (turn - turn / 5) % strokes.size();
-        return refine(index);
+        if (!strokes[index].area.empty() && refine(index))
+            return PaintEdit{index, index, toImage(strokes[index].pose)};
+        return {};
     }
     auto pick = std::uniform_int_distribution<std::size_t>(0, strokes.size() - 1);
     auto index = pick(random);
     if (randomBetween(0, 1) < .65f)
         index = std::max(index, pick(random));
-    return place(index);
+    if (!strokes[index].area.empty() && place(index))
+        return PaintEdit{index, strokes.size() - 1, toImage(strokes.back().pose)};
+    return {};
 }
 
 } // namespace genalgo::studio

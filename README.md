@@ -48,6 +48,8 @@ Replace `192.168.1.10` with the machine's local IP and open that address on port
 
 **Paint** shows the brush moving across the canvas and laying down one stroke at a time. Turn on **Keep canvas** to paint over the current image when you switch targets. **Start over** clears the current canvas and paints the selected image again. **Motion speed** sets the pace of the brush, and **Search speed** sets how quickly it plans the next marks.
 
+**Retouch** starts on. After the last stroke, Paint tries to improve one mark at a time and shows the eraser and brush for each accepted change. Turning it off lets the current gesture finish.
+
 **Reuse strokes** keeps looking for improvements after the painting reaches its stroke limit. The search refits the color, size, angle and position of existing marks in their own layer. It also tries moving some marks to new areas. In adaptive triangle CLI runs, `--reuse-layers` enables the corresponding layer search.
 
 ## Run
