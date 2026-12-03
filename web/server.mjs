@@ -101,8 +101,8 @@ worker.stdout.on('data', (chunk) => {
       stateMessage = JSON.stringify({ type: 'state', ...state, images });
       broadcast(stateMessage);
     } else if (pending[4] === 77) {
-      const [width, height, layers] = payload;
-      brushMessage = JSON.stringify({ type: 'brush', width, height, layers, alpha: payload.subarray(3).toString('base64') });
+      const [width, height, layers, channels] = payload;
+      brushMessage = JSON.stringify({ type: 'brush', width, height, layers, channels, pixels: payload.subarray(4).toString('base64') });
       broadcast(brushMessage);
     } else if (pending[4] === 70) {
       frame = payload;

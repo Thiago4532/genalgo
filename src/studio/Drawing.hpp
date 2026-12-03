@@ -7,13 +7,14 @@
 
 namespace genalgo::studio {
 
-enum class BrushTip : u8 { flat, round, liner, dry, count };
+enum class BrushTip : u8 { flat, dab, liner, dry, count };
 
 struct Pose {
     std::array<Point<f32>, 3> vertices{};
     std::array<f32, 4> rgba{};
     u32 id = 0;
     BrushTip tip = BrushTip::flat;
+    u8 variant = 0;
 };
 
 using Drawing = std::vector<Pose>;

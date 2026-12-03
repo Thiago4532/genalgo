@@ -2,6 +2,7 @@
 
 #include "Drawing.hpp"
 #include "TriangleRasterizer.hpp"
+#include "Vec.hpp"
 #include <cmath>
 
 namespace genalgo::studio {
@@ -9,14 +10,26 @@ namespace genalgo::studio {
 inline constexpr int brushMaskWidth = 96;
 inline constexpr int brushMaskHeight = 48;
 inline constexpr auto brushTipCount = static_cast<std::size_t>(BrushTip::count);
+inline constexpr int brushVariants = 4;
+inline constexpr auto brushTextureCount = brushTipCount * brushVariants;
 
-using BrushMask = std::array<u8, brushMaskWidth * brushMaskHeight>;
-std::array<BrushMask, brushTipCount> const& brushMasks();
+constexpr u8 brushTextureIndex(BrushTip tip, u8 variant) { return static_cast<u8>(tip) * brushVariants + variant; }
+
+struct BrushSample {
+    f32 alpha, tone;
+
+    f32 pigmentMix() const { return std::abs(tone - .5f) * .48f; }
+    Vec3f tint() const { return tone < .5f ? Vec3f(.055f, .074f, .115f) : Vec3f(1.f, .88f, .66f); }
+    Vec3f pigment(Vec3f color) const { return color + (tint() - color) * pigmentMix(); }
+};
+
+using BrushTexture = std::array<u8, brushMaskWidth * brushMaskHeight * 2>;
+std::array<BrushTexture, brushTextureCount> const& brushTextures();
 
 // The first two points are the ends of the stamp. The third sets its half width.
 struct BrushGeometry {
-    explicit BrushGeometry(std::array<Point<f32>, 3> const& points, BrushTip tip = BrushTip::flat)
-        : start(points[0]), end(points[1]), axis(end - start), tip(tip) {
+    explicit BrushGeometry(std::array<Point<f32>, 3> const& points, BrushTip tip = BrushTip::flat, u8 variant = 0)
+        : start(points[0]), end(points[1]), axis(end - start), texture(brushTextureIndex(tip, variant)) {
         auto length = std::hypot(axis.x, axis.y);
         if (length <= .000001f)
             return;
@@ -34,13 +47,34 @@ struct BrushGeometry {
     }
 
     PixelBounds bounds(PixelBounds clip) const;
-    f32 coverage(Point<f32> pixel) const;
+    BrushSample sample(Point<f32> pixel) const;
+    f32 coverage(Point<f32> pixel) const { return sample(pixel).alpha; }
 
     Point<f32> start, end, axis;
     Point<f32> normal{0.f, 0.f};
     f32 radius = 0;
     f32 inverseLengthSquared = 0;
-    BrushTip tip;
+    u8 texture;
 };
+
+inline f32 maxBrushAspect(BrushTip tip) {
+    switch (tip) {
+    case BrushTip::dab: return 2.65f;
+    case BrushTip::liner: return 4.5f;
+    default: return 3.6f;
+    }
+}
+
+inline void limitBrushAspect(Pose& pose) {
+    BrushGeometry shape(pose.vertices, pose.tip, pose.variant);
+    auto span = std::hypot(shape.axis.x, shape.axis.y);
+    auto allowed = 2.f * shape.radius * maxBrushAspect(pose.tip);
+    if (span <= allowed)
+        return;
+    auto middle = (shape.start + shape.end) / 2.f;
+    auto half = shape.axis * (allowed / (2.f * span));
+    pose.vertices[0] = middle - half;
+    pose.vertices[1] = middle + half;
+}
 
 } // namespace genalgo::studio

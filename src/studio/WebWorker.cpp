@@ -63,9 +63,9 @@ class Worker {
 public:
     Worker(char const* initialImage, EngineFactory createEngine)
         : animation(globalCfg.maxTriangles, true), session(createEngine, true, true), images(gallery.saved()) {
-        std::string texture{char(brushMaskWidth), char(brushMaskHeight), char(brushTipCount)};
-        for (auto const& mask : brushMasks())
-            texture.append(reinterpret_cast<char const*>(mask.data()), mask.size());
+        std::string texture{char(brushMaskWidth), char(brushMaskHeight), char(brushTextureCount), char(2)};
+        for (auto const& stamp : brushTextures())
+            texture.append(reinterpret_cast<char const*>(stamp.data()), stamp.size());
         sendPacket('M', texture);
         if (initialImage)
             gallery.add({fs::path(initialImage)});
@@ -266,7 +266,7 @@ private:
             }
             for (f32 channel : vertices[i].rgba)
                 *output++ = static_cast<char>(std::lround(255 * std::clamp(channel, 0.f, 1.f)));
-            *output++ = static_cast<char>(vertices[i].tip);
+            *output++ = static_cast<char>(brushTextureIndex(vertices[i].tip, vertices[i].variant));
             std::fill_n(output, 3, '\0');
             output += 3;
         }

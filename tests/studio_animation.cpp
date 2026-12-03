@@ -1,4 +1,5 @@
 #include "studio/Animation.hpp"
+#include "studio/Brush.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -268,6 +269,27 @@ bool loweringLimitEvaporatesRemovedLayers() {
     return capture(animation).size() == 2;
 }
 
+bool brushShapesStayBoundedDuringMotion() {
+    Animation animation(1, true);
+    Pose pose{{Point{-.29f, 0.f}, Point{.29f, 0.f}, Point{0.f, .08f}}, {.6f, .2f, .1f, .9f}, 1, BrushTip::liner, 3};
+    animation.aim({pose});
+    settle(animation);
+
+    pose.vertices = {Point{-.25f, -.18f}, Point{.25f, .18f}, Point{0.f, -.005f}};
+    animation.aim({pose});
+    std::vector<CanvasVertex> mesh;
+    for (int i = 0; i < 75; ++i) {
+        animation.advance(1.f / 60, 8.f);
+        animation.captureVertices(mesh);
+        if (mesh.size() != 3 || mesh.front().tip != BrushTip::liner || mesh.front().variant != 3)
+            return false;
+        BrushGeometry shape({mesh[0].position, mesh[1].position, mesh[2].position}, BrushTip::liner, 3);
+        if (std::hypot(shape.axis.x, shape.axis.y) > 2.f * shape.radius * maxBrushAspect(BrushTip::liner) + .00001f)
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int main() {
@@ -305,6 +327,10 @@ int main() {
     }
     if (!loweringLimitEvaporatesRemovedLayers()) {
         std::cerr << "Lowering the triangle limit did not dissolve the removed layers into fading pixels\n";
+        return 1;
+    }
+    if (!brushShapesStayBoundedDuringMotion()) {
+        std::cerr << "The animated stroke turned into a spike\n";
         return 1;
     }
 }

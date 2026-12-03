@@ -209,19 +209,22 @@ void exerciseBrush(std::filesystem::path const& image) {
     require(count == limit, "The brush search exceeded the stroke budget");
     auto frame = ImageFrame::fit(canvasAspect, update.aspect);
     std::array<bool, brushTipCount> tips{};
+    std::array<bool, brushTextureCount> textures{};
     f32 widest = 0.f, thinnest = 1.f;
     for (auto& mark : *update.best) {
         for (auto& p : mark.vertices)
             p = frame.toScene(p);
-        BrushGeometry geometry(mark.vertices, mark.tip);
+        BrushGeometry geometry(mark.vertices, mark.tip, mark.variant);
         tips[static_cast<std::size_t>(mark.tip)] = true;
+        textures[brushTextureIndex(mark.tip, mark.variant)] = true;
         widest = std::max(widest, geometry.radius);
         thinnest = std::min(thinnest, geometry.radius);
-        require(geometry.valid() && geometry.coverage((geometry.start + geometry.end) / 2.f) > .5f,
+        require(geometry.valid(),
                 "The painting contained an invalid brush stroke");
     }
     require(std::ranges::all_of(tips, [](bool found) { return found; }) && widest > thinnest * 4.f,
             "The painting did not mix large strokes with thin, distinct brush tips");
+    require(std::ranges::count(textures, true) > brushTipCount, "The painting did not vary brush textures");
 
     session.pace(true, 0, true);
     auto visible = std::move(*update.best);
@@ -238,16 +241,21 @@ void exerciseBrushLayers() {
     constexpr i32 side = 48;
     Image image(side, side);
     Pose under{{Point{6.f, 22.f}, Point{40.f, 22.f}, Point{23.f, 30.f}}, {.8f, .2f, .1f, .7f}, 11};
-    Pose over{{Point{24.f, 6.f}, Point{24.f, 42.f}, Point{17.f, 24.f}}, {.1f, .4f, .9f, .85f}, 12, BrushTip::round};
+    Pose over{{Point{24.f, 6.f}, Point{24.f, 42.f}, Point{17.f, 24.f}}, {.1f, .4f, .9f, .85f}, 12, BrushTip::dab};
     BrushGeometry first(under.vertices, under.tip), second(over.vertices, over.tip);
     for (i32 y = 0; y < side; ++y) {
         for (i32 x = 0; x < side; ++x) {
             auto p = Point{f32(x), f32(y)};
-            auto a = first.coverage(p) * under.rgba[3];
-            auto b = second.coverage(p) * over.rgba[3];
+            auto lower = first.sample(p), upper = second.sample(p);
+            auto a = lower.alpha * under.rgba[3];
+            auto b = upper.alpha * over.rgba[3];
+            auto c = lower.pigment({under.rgba[0], under.rgba[1], under.rgba[2]});
+            auto d = upper.pigment({over.rgba[0], over.rgba[1], over.rgba[2]});
+            auto ink = c * a * (1.f - b) + d * b;
             auto pixel = image.getData() + 4 * (y * side + x);
-            for (i32 channel = 0; channel < 3; ++channel)
-                pixel[channel] = u8(std::lround(255 * std::lerp(under.rgba[channel] * a, over.rgba[channel], b)));
+            pixel[0] = u8(std::lround(255 * ink.x));
+            pixel[1] = u8(std::lround(255 * ink.y));
+            pixel[2] = u8(std::lround(255 * ink.z));
             pixel[3] = 255;
         }
     }

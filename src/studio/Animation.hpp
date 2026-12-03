@@ -11,6 +11,7 @@ struct CanvasVertex {
     Point<f32> position;
     std::array<f32, 4> rgba;
     BrushTip tip = BrushTip::flat;
+    u8 variant = 0;
 };
 
 class Animation {

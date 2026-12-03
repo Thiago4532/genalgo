@@ -39,7 +39,12 @@ function webglPainter(gl) {
     in vec2 uv;
     flat in mediump int tip;
     out vec4 outputColor;
-    void main() { outputColor = vec4(color.rgb, color.a * texture(brush, vec3(uv, float(tip))).r); }
+    void main() {
+      vec2 mark = texture(brush, vec3(uv, float(tip))).rg;
+      vec3 tint = mark.g < 0.5 ? vec3(0.055, 0.074, 0.115) : vec3(1.0, 0.88, 0.66);
+      vec3 pigment = mix(color.rgb, tint, abs(mark.g - 0.5) * 0.48);
+      outputColor = vec4(pigment, color.a * mark.r);
+    }
   `);
   const program = gl.createProgram();
   gl.attachShader(program, vertex);
@@ -79,9 +84,9 @@ function webglPainter(gl) {
 
   let hasBrush = false;
   return {
-    setBrush(width, height, layers, alpha) {
+    setBrush(width, height, layers, pixels) {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
-      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, width, height, layers, 0, gl.RED, gl.UNSIGNED_BYTE, alpha);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RG8, width, height, layers, 0, gl.RG, gl.UNSIGNED_BYTE, pixels);
       hasBrush = true;
     },
     draw(frame, width, height) {
@@ -97,26 +102,45 @@ function webglPainter(gl) {
 }
 
 function canvasPainter(context) {
-  const mask = document.createElement('canvas');
-  const stamp = document.createElement('canvas');
-  const maskContext = mask.getContext('2d');
-  const tint = stamp.getContext('2d');
-  let hasBrush = false;
+  const cache = new Map();
+  let texture, stampWidth, stampHeight;
+
+  function tint(tip, red, green, blue) {
+    const key = (tip << 24) | (red << 16) | (green << 8) | blue;
+    if (cache.has(key)) return cache.get(key);
+    const stamp = document.createElement('canvas');
+    stamp.width = stampWidth;
+    stamp.height = stampHeight;
+    const brush = stamp.getContext('2d');
+    const image = brush.createImageData(stampWidth, stampHeight);
+    const size = stampWidth * stampHeight;
+    const start = tip * size * 2;
+    for (let i = 0; i < size; i++) {
+      const hue = texture[start + 2 * i + 1] / 255;
+      const mix = Math.abs(hue - .5) * .48;
+      const shadow = hue < .5;
+      image.data[4 * i] = red * (1 - mix) + (shadow ? .055 : 1) * 255 * mix;
+      image.data[4 * i + 1] = green * (1 - mix) + (shadow ? .074 : .88) * 255 * mix;
+      image.data[4 * i + 2] = blue * (1 - mix) + (shadow ? .115 : .66) * 255 * mix;
+      image.data[4 * i + 3] = texture[start + 2 * i];
+    }
+    brush.putImageData(image, 0, 0);
+    if (cache.size >= 384) cache.delete(cache.keys().next().value);
+    cache.set(key, stamp);
+    return stamp;
+  }
+
   return {
-    setBrush(width, height, layers, alpha) {
-      mask.width = stamp.width = width;
-      stamp.height = height;
-      mask.height = height * layers;
-      const image = maskContext.createImageData(width, mask.height);
-      for (let i = 0; i < alpha.length; i++)
-        image.data[i * 4 + 3] = alpha[i];
-      maskContext.putImageData(image, 0, 0);
-      hasBrush = true;
+    setBrush(width, height, layers, pixels) {
+      stampWidth = width;
+      stampHeight = height;
+      texture = pixels;
+      cache.clear();
     },
     draw(frame, width, height) {
       context.fillStyle = '#000';
       context.fillRect(0, 0, width, height);
-      if (!hasBrush) return;
+      if (!texture) return;
       const data = new DataView(frame);
       for (let offset = 0; offset < data.byteLength; offset += stride) {
         const get = (i) => data.getFloat32(offset + 4 * i, true);
@@ -127,12 +151,8 @@ function canvasPainter(context) {
         const radius = Math.abs((get(4) - x) * nx + (get(5) - y) * ny);
         if (radius < 0.000001) continue;
         const [red, green, blue, opacity] = new Uint8Array(frame, offset + 24, 4);
-        tint.globalCompositeOperation = 'copy';
         const tip = data.getUint8(offset + 28);
-        tint.drawImage(mask, 0, tip * stamp.height, stamp.width, stamp.height, 0, 0, stamp.width, stamp.height);
-        tint.globalCompositeOperation = 'source-in';
-        tint.fillStyle = `rgb(${red}, ${green}, ${blue})`;
-        tint.fillRect(0, 0, stamp.width, stamp.height);
+        const stamp = tint(tip, red, green, blue);
         const scaleX = width / aspect;
         context.save();
         context.globalAlpha = opacity / 255;
@@ -193,9 +213,17 @@ export function drawingCanvas(canvas) {
     latest = frame;
     redraw();
   };
-  render.setBrush = (width, height, layers, alpha) => {
-    if (!width || !height || !layers || alpha.length !== width * height * layers) return;
-    mask = [width, height, layers, alpha];
+  render.setBrush = (width, height, layers, channels, pixels) => {
+    if (!width || !height || !layers || ![1, 2].includes(channels) || pixels.length !== width * height * layers * channels) return;
+    if (channels === 1) {
+      const packed = new Uint8Array(pixels.length * 2);
+      for (let i = 0; i < pixels.length; i++) {
+        packed[2 * i] = pixels[i];
+        packed[2 * i + 1] = 128;
+      }
+      pixels = packed;
+    }
+    mask = [width, height, layers, pixels];
     if (!lost) painter.setBrush(...mask);
     redraw();
   };

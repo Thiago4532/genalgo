@@ -23,7 +23,7 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 ./build/genalgo --studio -i examples/monalisa/monalisa.png
 ```
 
-The studio paints with 450 textured strokes by default. Flat and round brushes lay down broad shapes, dry-brush marks break up the surface, and tapered strokes follow fine contours. The search gives extra weight to those contours. When you switch images, the strokes on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
+The studio paints with 450 textured strokes by default. Broad marks lay down the base. Uneven dabs, dry marks, and tapered strokes add broken color and follow fine contours. Each tip varies pressure and pigment across the stroke, and the search gives extra weight to contours. When you switch images, the strokes on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
 
 **Live** follows improvements as they arrive. **Sequence** plays up to 32 queued poses at the pace set by **Motion speed**, while the search keeps running. When the queue fills, it keeps the next pose and makes room for newer improvements. Switching images clears the queue. Colors blend on their own schedule.
 
@@ -44,7 +44,7 @@ npm start --prefix web -- --host 192.168.1.10 --port 8080 --dev --image examples
 
 Replace `192.168.1.10` with the machine's local IP and open that address on port 8080. All browsers share the same drawing and controls. **Watch view** opens the drawing without controls. The web gallery is stored in `build/web-studio`, or in the directory passed to `--data`.
 
-`--dev` reloads browser files as they change and keeps the search running. The brush search runs on the CPU. WebGL renders the painting in the browser using the same brush texture as the search and desktop Studio.
+`--dev` reloads browser files as they change and keeps the search running. The brush search runs on the CPU. WebGL renders the painting in the browser using the same coverage and pigment textures as the search and desktop Studio.
 
 **Reuse strokes** keeps looking for improvements after the painting reaches its stroke limit. The search refits the color, size, angle and position of existing marks in their own layer. It also tries moving some marks to new areas. In adaptive triangle CLI runs, `--reuse-layers` enables the corresponding layer search.
 

@@ -18,7 +18,9 @@ Pose brushPose(Point<f32> middle, f32 angle, f32 length, f32 radius, f32 opacity
     Point axis{std::cos(angle), std::sin(angle)};
     Point normal{-axis.y, axis.x};
     auto half = axis * (.5f * length);
-    return {{{middle - half, middle + half, middle + normal * radius}}, {0, 0, 0, opacity}, 0, tip};
+    Pose pose{{{middle - half, middle + half, middle + normal * radius}}, {0, 0, 0, opacity}, 0, tip};
+    limitBrushAspect(pose);
+    return pose;
 }
 
 template<class Visit>
@@ -52,6 +54,7 @@ BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame pla
         }
         if (pose.rgba[3] <= 0.f)
             continue;
+        limitBrushAspect(pose);
         if (pose.rgba[3] < minimumOpacity) {
             for (i32 c = 0; c < 3; ++c)
                 pose.rgba[c] *= pose.rgba[3] / minimumOpacity;
@@ -91,15 +94,15 @@ Drawing BrushSearch::drawing() const {
     return result;
 }
 
-f32 BrushSearch::Stroke::coverage(i32 x, i32 y) const {
-    return mask.empty() ? geometry.coverage({f32(x), f32(y)}) : mask[offset(area, x, y)];
+BrushSample BrushSearch::Stroke::sample(i32 x, i32 y) const {
+    return samples.empty() ? geometry.sample({f32(x), f32(y)}) : samples[offset(area, x, y)];
 }
 
 void BrushSearch::Stroke::cacheMask() {
-    if (areaSize(area) > 32'768)
+    if (areaSize(area) > 16'384)
         return;
-    mask.resize(areaSize(area));
-    pixels(area, 1, [&](i32 x, i32 y) { mask[offset(area, x, y)] = geometry.coverage({f32(x), f32(y)}); });
+    samples.resize(areaSize(area));
+    pixels(area, 1, [&](i32 x, i32 y) { samples[offset(area, x, y)] = geometry.sample({f32(x), f32(y)}); });
 }
 
 void BrushSearch::paint(Stroke const& stroke, PixelBounds area, std::span<Vec3f> destination,
@@ -109,10 +112,13 @@ void BrushSearch::paint(Stroke const& stroke, PixelBounds area, std::span<Vec3f>
         return;
     auto color = rgb(stroke.pose);
     pixels(covered, 1, [&](i32 x, i32 y) {
-        auto a = stroke.coverage(x, y) * stroke.pose.rgba[3];
+        auto sample = stroke.sample(x, y);
+        auto a = sample.alpha * stroke.pose.rgba[3];
+        if (a <= 0.f)
+            return;
         auto i = offset(area, x, y);
         auto& old = destination[i];
-        old = old + (color - old) * a;
+        old = old + (sample.pigment(color) - old) * a;
         if (!through.empty())
             through[i] *= 1.f - a;
     });
@@ -139,13 +145,13 @@ f32 BrushSearch::randomBetween(f32 low, f32 high) {
 
 Pose BrushSearch::propose(i32 tile, i32 trial, std::optional<std::size_t> replace) {
     constexpr auto pi = std::numbers::pi_v<f32>;
-    constexpr std::array tips{BrushTip::flat, BrushTip::round, BrushTip::liner, BrushTip::flat,
-                              BrushTip::dry, BrushTip::liner, BrushTip::round, BrushTip::flat, BrushTip::liner};
+    constexpr std::array tips{BrushTip::flat, BrushTip::dab, BrushTip::liner, BrushTip::flat,
+                              BrushTip::dry, BrushTip::liner, BrushTip::dab, BrushTip::flat, BrushTip::liner};
     BrushTip tip;
     if (replace) {
         tip = strokes[*replace].pose.tip;
     } else if (strokes.size() < std::size_t(std::clamp(limit / 9, 4, 24))) {
-        tip = trial % 5 < 3 ? BrushTip::flat : BrushTip::round;
+        tip = trial % 5 < 3 ? BrushTip::flat : BrushTip::dab;
     } else {
         tip = tips[(strokes.size() + failedPlacements / 3) % tips.size()];
     }
@@ -167,10 +173,12 @@ Pose BrushSearch::propose(i32 tile, i32 trial, std::optional<std::size_t> replac
     auto progress = std::min(1.f, f32(strokes.size()) / std::min(limit, 550));
     constexpr std::array scales{.55f, .8f, 1.f, 1.25f, 1.85f, 2.6f};
     auto shortSide = f32(std::min(width, height));
-    auto length = std::clamp(shortSide * (.29f * std::exp(-4.1f * progress) + .019f) *
-        scales[trial % scales.size()] * randomBetween(.83f, 1.17f), 3.f, std::max(3.f, .55f * shortSide));
+    auto length = std::clamp(shortSide * (.26f * std::exp(-4.1f * progress) + .019f) *
+        scales[trial % scales.size()] * randomBetween(.83f, 1.17f), 3.f, std::max(3.f, .41f * shortSide));
     if (tip == BrushTip::liner)
         length = std::min(length, std::max(5.f, .15f * shortSide));
+    if (tip == BrushTip::dab)
+        length *= .78f;
 
     auto angle = randomBetween(-.5f * pi, .5f * pi);
     if (trial % 3 != 0) {
@@ -188,7 +196,9 @@ Pose BrushSearch::propose(i32 tile, i32 trial, std::optional<std::size_t> replac
     auto radius = tip == BrushTip::liner
         ? std::clamp(length * randomBetween(.047f, .115f), .86f, std::max(1.45f, .009f * shortSide))
         : std::max(1.f, length * randomBetween(.12f, .41f));
-    return brushPose(center, angle, length, radius, std::max(minimumOpacity, randomBetween(.78f, 1.f)), tip);
+    auto pose = brushPose(center, angle, length, radius, std::max(minimumOpacity, randomBetween(.78f, 1.f)), tip);
+    pose.variant = replace ? strokes[*replace].pose.variant : std::uniform_int_distribution<int>(0, brushVariants - 1)(random);
+    return pose;
 }
 
 f64 BrushSearch::fit(Stroke& stroke, i32 stride, bool sameDepth) const {
@@ -198,7 +208,8 @@ f64 BrushSearch::fit(Stroke& stroke, i32 stride, bool sameDepth) const {
     f64 sumA = 0, difference = 0;
     auto const opacity = stroke.pose.rgba[3];
     pixels(stroke.area, stride, [&](i32 x, i32 y) {
-        auto a = stroke.geometry.coverage({f32(x), f32(y)}) * opacity;
+        auto sample = stroke.geometry.sample({f32(x), f32(y)});
+        auto a = sample.alpha * opacity;
         if (a <= 0)
             return;
         auto i = y * width + x;
@@ -210,10 +221,12 @@ f64 BrushSearch::fit(Stroke& stroke, i32 stride, bool sameDepth) const {
             a *= transmission[local];
         auto weight = weights[i];
         auto residual = target[i] - base;
-        auto adjustment = ground * a;
+        auto shading = sample.pigmentMix();
+        auto adjustment = (ground - sample.tint() * shading) * a;
         auto adjusted = residual + adjustment;
-        sum = sum + adjusted * (weight * a);
-        sumA += weight * a * a;
+        auto coefficient = a * (1.f - shading);
+        sum = sum + adjusted * (weight * coefficient);
+        sumA += weight * coefficient * coefficient;
         difference -= weight * dot(adjustment, residual + adjusted);
     });
     if (sumA <= 0)
@@ -323,16 +336,20 @@ bool BrushSearch::refine(std::size_t index) {
     auto turn = .19f * scale;
     auto resize = .23f * scale;
 
+    constexpr std::size_t maxCandidates = 13;
     std::vector<Stroke> candidates;
-    candidates.reserve(13);
+    candidates.reserve(maxCandidates);
     auto bounds = original.area;
     auto add = [&](Point<f32> at, f32 direction, f32 span, f32 radius, f32 alpha) {
         if (original.pose.tip == BrushTip::liner) {
             auto maximum = std::max(1.45f, .009f * std::min(width, height));
             radius = std::min(radius, maximum);
         }
-        Stroke stroke(brushPose(at, direction, std::max(2.5f, span), std::max(.7f, radius),
-                                std::clamp(alpha, minimumOpacity, 1.f), original.pose.tip), frame);
+        auto maximumLength = std::max(3.f, .41f * std::min(width, height));
+        auto pose = brushPose(at, direction, std::clamp(span, 2.5f, maximumLength), std::max(.7f, radius),
+                              std::clamp(alpha, minimumOpacity, 1.f), original.pose.tip);
+        pose.variant = original.pose.variant;
+        Stroke stroke(pose, frame);
         if (stroke.area.empty())
             return;
         bounds = bounds.unite(stroke.area);
@@ -355,12 +372,27 @@ bool BrushSearch::refine(std::size_t index) {
     auto removalCost = preparePatch(bounds, index, true);
     auto best = candidates.end();
     auto gain = removalCost + 1e-6;
-    for (auto candidate = candidates.begin(); candidate != candidates.end(); ++candidate) {
+    auto consider = [&](auto candidate) {
         auto improvement = fit(*candidate, 1, true);
         if (improvement > gain) {
             gain = improvement;
             best = candidate;
         }
+    };
+    auto stride = std::max(1, i32(std::sqrt(f32(areaSize(bounds)) / 580.f)));
+    if (stride == 1) {
+        for (auto candidate = candidates.begin(); candidate != candidates.end(); ++candidate)
+            consider(candidate);
+    } else {
+        // Sample larger shapes before fitting the best changes with all pixels.
+        std::array<std::pair<f64, std::size_t>, maxCandidates - 1> ranked;
+        for (std::size_t i = 1; i < candidates.size(); ++i)
+            ranked[i - 1] = {-fit(candidates[i], stride, true), i};
+        auto shortlist = std::min<std::size_t>(5, candidates.size() - 1);
+        std::partial_sort(ranked.begin(), ranked.begin() + shortlist, ranked.begin() + candidates.size() - 1);
+        consider(candidates.begin());
+        for (std::size_t i = 0; i < shortlist; ++i)
+            consider(candidates.begin() + ranked[i].second);
     }
     if (best == candidates.end())
         return false;
@@ -371,9 +403,10 @@ bool BrushSearch::refine(std::size_t index) {
     auto color = rgb(best->pose);
     pixels(best->area, 1, [&](i32 x, i32 y) {
         auto local = offset(patch, x, y);
-        auto weight = best->coverage(x, y) * best->pose.rgba[3] * transmission[local];
+        auto sample = best->sample(x, y);
+        auto weight = sample.alpha * best->pose.rgba[3] * transmission[local];
         auto& value = canvas[y * width + x];
-        value = value + (color - below[local]) * weight;
+        value = value + (sample.pigment(color) - below[local]) * weight;
     });
     strokes[index] = std::move(*best);
     updateErrors(bounds);

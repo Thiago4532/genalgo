@@ -23,10 +23,11 @@ private:
         Pose pose;
         BrushGeometry geometry;
         PixelBounds area;
-        std::vector<f32> mask;
+        std::vector<BrushSample> samples;
 
-        Stroke(Pose pose, PixelBounds frame) : pose(pose), geometry(pose.vertices, pose.tip), area(geometry.bounds(frame)) {}
-        f32 coverage(i32 x, i32 y) const;
+        Stroke(Pose pose, PixelBounds frame)
+            : pose(pose), geometry(pose.vertices, pose.tip, pose.variant), area(geometry.bounds(frame)) {}
+        BrushSample sample(i32 x, i32 y) const;
         void cacheMask();
     };
 

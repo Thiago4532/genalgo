@@ -180,6 +180,7 @@ private:
     std::vector<CanvasVertex> frame;
     sf::VertexArray mesh{sf::Triangles};
     sf::Texture brushTexture;
+    sf::Shader brushShader;
     std::vector<Card> cards;
     std::optional<std::filesystem::path> initial;
     std::optional<std::size_t> active;
@@ -210,20 +211,32 @@ Window::Window(char const* initialImage, EngineFactory createEngine)
     window.create(size, "GenAlgo Studio", sf::Style::Default, sf::ContextSettings(0, 0, 4));
     window.setFramerateLimit(60);
     window.setKeyRepeatEnabled(false);
-    auto const& masks = brushMasks();
-    std::vector<sf::Uint8> rgba(brushMaskWidth * brushMaskHeight * brushTipCount * 4, 255);
-    std::size_t alpha = 3;
-    for (auto const& mask : masks) {
-        for (auto coverage : mask) {
-            rgba[alpha] = coverage;
-            alpha += 4;
+    auto const& textures = brushTextures();
+    std::vector<sf::Uint8> rgba(brushMaskWidth * brushMaskHeight * brushTextureCount * 4, 255);
+    std::size_t pixel = 0;
+    for (auto const& texture : textures) {
+        for (std::size_t i = 0; i < texture.size(); i += 2) {
+            rgba[pixel] = texture[i];
+            rgba[pixel + 1] = texture[i + 1];
+            pixel += 4;
         }
     }
     sf::Image stamp;
-    stamp.create(brushMaskWidth, brushMaskHeight * brushTipCount, rgba.data());
+    stamp.create(brushMaskWidth, brushMaskHeight * brushTextureCount, rgba.data());
     if (!brushTexture.loadFromImage(stamp))
         throw std::runtime_error("Could not create the brush texture");
     brushTexture.setSmooth(true);
+    if (!brushShader.loadFromMemory(R"GLSL(
+        uniform sampler2D brush;
+        void main() {
+            vec2 mark = texture2D(brush, gl_TexCoord[0].xy).rg;
+            vec3 tint = mark.g < 0.5 ? vec3(0.055, 0.074, 0.115) : vec3(1.0, 0.88, 0.66);
+            vec3 pigment = mix(gl_Color.rgb, tint, abs(mark.g - 0.5) * 0.48);
+            gl_FragColor = vec4(pigment, gl_Color.a * mark.r);
+        }
+    )GLSL", sf::Shader::Fragment))
+        throw std::runtime_error("Could not create the brush shader");
+    brushShader.setUniform("brush", sf::Shader::CurrentTexture);
     try {
         for (auto& entry : gallery.saved())
             cards.push_back({std::move(entry), {}});
@@ -602,11 +615,14 @@ void Window::paintCanvas(Layout const& layout) {
         auto corners = stroke.corners();
         auto const& c = frame[i].rgba;
         auto color = sf::Color(byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3]));
-        auto top = f32(static_cast<u8>(frame[i].tip) * brushMaskHeight);
+        auto top = f32(brushTextureIndex(frame[i].tip, frame[i].variant) * brushMaskHeight);
         for (int k : {0, 1, 2, 0, 2, 3})
             mesh.append(sf::Vertex({corners[k].x, corners[k].y}, color, {textures[k].x, textures[k].y + top}));
     }
-    window.draw(mesh, &brushTexture);
+    sf::RenderStates states;
+    states.texture = &brushTexture;
+    states.shader = &brushShader;
+    window.draw(mesh, states);
     window.setView(previous);
 }
 

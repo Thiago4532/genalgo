@@ -1,4 +1,5 @@
 #include "Animation.hpp"
+#include "Brush.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -213,7 +214,7 @@ void Animation::aim(Drawing const& best, bool restartMotion) {
             if (lowerBound >= nearest.back().cost)
                 continue;
             auto const& from = tracks[i].shown;
-            if (brush && from.tip != best[j].tip)
+            if (brush && (from.tip != best[j].tip || from.variant != best[j].variant))
                 continue;
             f32 color = 0;
             for (std::size_t k = 0; k < from.rgba.size(); ++k) {
@@ -339,24 +340,31 @@ void Animation::hold() {
 
 void Animation::capture(Drawing& visible) const {
     visible.clear();
-    for (auto const& track : tracks)
-        if (track.shown.rgba[3] >= visibleAlpha)
+    for (auto const& track : tracks) {
+        if (track.shown.rgba[3] >= visibleAlpha) {
             visible.push_back(track.shown);
+            if (brush)
+                limitBrushAspect(visible.back());
+        }
+    }
 }
 
 void Animation::captureVertices(std::vector<CanvasVertex>& vertices) const {
     vertices.clear();
-    auto appendTriangle = [&](Pose const& pose, f32 opacity) {
+    auto appendMark = [&](Pose pose, f32 opacity) {
         auto color = pose.rgba;
         color[3] *= opacity;
-        if (color[3] >= visibleAlpha)
+        if (color[3] >= visibleAlpha) {
+            if (brush)
+                limitBrushAspect(pose);
             for (auto p : pose.vertices)
-                vertices.push_back({p, color, pose.tip});
+                vertices.push_back({p, color, pose.tip, pose.variant});
+        }
     };
     auto appendPixels = [&](DissolvingLayer const& layer) {
         auto blend = std::min(1.f, layer.age / .14f);
         blend *= blend * (3 - 2 * blend);
-        appendTriangle(layer.pose, 1 - blend);
+        appendMark(layer.pose, 1 - blend);
         for (auto const& pixel : layer.pixels) {
             auto t = layer.age / pixel.lifetime;
             if (t >= 1)
@@ -378,13 +386,13 @@ void Animation::captureVertices(std::vector<CanvasVertex>& vertices) const {
     auto track = tracks.begin();
     for (auto const& layer : dissolving) {
         while (track != tracks.end() && track->depth < layer.depth) {
-            appendTriangle(track->shown, 1);
+            appendMark(track->shown, 1);
             ++track;
         }
         appendPixels(layer);
     }
     for (; track != tracks.end(); ++track)
-        appendTriangle(track->shown, 1);
+        appendMark(track->shown, 1);
 }
 
 } // namespace genalgo::studio
