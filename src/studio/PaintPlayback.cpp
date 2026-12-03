@@ -43,6 +43,15 @@ void stamp(PaintSurface& surface, PaintMark mark) {
     }
 }
 
+std::shared_ptr<PaintSurface> copySurface(std::shared_ptr<PaintSurface const> const& previous) {
+    auto surface = std::make_shared<PaintSurface>();
+    if (previous)
+        surface->pixels = previous->pixels;
+    else
+        surface->pixels.assign(PaintSurface::width * PaintSurface::height, Vec3f(0.f, 0.f, 0.f));
+    return surface;
+}
+
 } // namespace
 
 Vec3f PaintSurface::sample(Point<f32> scene) const {
@@ -56,6 +65,39 @@ Vec3f PaintSurface::sample(Point<f32> scene) const {
     auto blend = [](Vec3f first, Vec3f second, f32 factor) { return first + (second - first) * factor; };
     return blend(blend(pixels[iy * width + ix], pixels[iy * width + nx], x - ix),
                  blend(pixels[ny * width + ix], pixels[ny * width + nx], x - ix), y - iy);
+}
+
+void PaintSurface::erase(std::span<Point<f32> const> path, f32 radius) {
+    if (path.empty())
+        return;
+    auto toPixel = [](Point<f32> p) {
+        return Point(p.x * width - .5f, p.y * height - .5f);
+    };
+    radius *= height;
+    auto a = toPixel(path.front());
+    for (auto point : path) {
+        auto b = toPixel(point);
+        auto axis = b - a;
+        auto lengthSquared = axis.x * axis.x + axis.y * axis.y;
+        auto left = std::max(0, i32(std::floor(std::min(a.x, b.x) - radius)));
+        auto right = std::min(width - 1, i32(std::ceil(std::max(a.x, b.x) + radius)));
+        auto top = std::max(0, i32(std::floor(std::min(a.y, b.y) - radius)));
+        auto bottom = std::min(height - 1, i32(std::ceil(std::max(a.y, b.y) + radius)));
+        for (i32 y = top; y <= bottom; ++y) {
+            for (i32 x = left; x <= right; ++x) {
+                auto delta = Point(f32(x), f32(y)) - a;
+                auto t = lengthSquared > 0.f ? std::clamp((delta.x * axis.x + delta.y * axis.y) / lengthSquared, 0.f, 1.f) : 0.f;
+                auto offset = delta - axis * t;
+                auto distanceSquared = offset.x * offset.x + offset.y * offset.y;
+                if (distanceSquared >= (radius + .5f) * (radius + .5f))
+                    continue;
+                auto keep = std::clamp(std::sqrt(distanceSquared) - radius + .5f, 0.f, 1.f);
+                auto& pixel = pixels[y * width + x];
+                pixel = pixel * keep;
+            }
+        }
+        a = b;
+    }
 }
 
 void PaintPlayback::reset(Drawing ready) {
@@ -115,11 +157,11 @@ f32 PaintPlayback::strokeTime() const {
     return pose.tip == BrushTip::dab ? .053f + .34f * length : std::clamp(.062f + .83f * length, .065f, .27f);
 }
 
-void PaintPlayback::advance(f32 seconds, f32 motion) {
+void PaintPlayback::advance(f32 seconds, f32 motion, bool fast) {
     if (!painting())
         return;
-    auto rate = std::exp2(5.f * (motion - .55f));
-    elapsed += seconds * (edit ? std::min(rate, 1.65f) : rate);
+    auto rate = std::exp2(5.f * (motion - .55f)) * (fast ? 3.5f : 1.f);
+    elapsed += seconds * (edit ? std::min(rate, fast ? 3.3f : 1.65f) : rate);
     if (edit) {
         if (elapsed < travelTime() + strokeTime())
             return;
@@ -206,13 +248,21 @@ std::shared_ptr<PaintSurface const> PaintPlayback::freeze(std::shared_ptr<PaintS
     marks(visible);
     if (visible.empty())
         return previous;
-    auto surface = std::make_shared<PaintSurface>();
-    if (previous)
-        surface->pixels = previous->pixels;
-    else
-        surface->pixels.assign(PaintSurface::width * PaintSurface::height, Vec3f(0.f, 0.f, 0.f));
+    auto surface = copySurface(previous);
     for (auto mark : visible)
         stamp(*surface, mark);
+    return surface;
+}
+
+std::shared_ptr<PaintSurface const> PaintPlayback::archive(std::shared_ptr<PaintSurface const> const& previous,
+                                                           std::size_t count) {
+    if (edit || count > painted || count == 0)
+        return previous;
+    auto surface = copySurface(previous);
+    for (auto const& pose : finished().first(count))
+        stamp(*surface, {&pose, 1.f});
+    plan.erase(plan.begin(), plan.begin() + count);
+    painted -= count;
     return surface;
 }
 

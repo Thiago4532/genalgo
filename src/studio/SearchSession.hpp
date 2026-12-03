@@ -21,6 +21,7 @@ public:
         i32 count;
         u8 minimumOpacity = 1;
         bool appendOnly = false;
+        std::optional<std::size_t> firstStroke;
     };
 
     struct Update {
@@ -32,6 +33,7 @@ public:
         bool appearanceOnly = false;
         std::optional<PaintEdit> edit;
         bool retouchComplete = false;
+        std::size_t firstStroke = 0;
     };
 
     explicit SearchSession(EngineFactory createEngine, bool reuse = false, bool brush = false);
@@ -42,6 +44,7 @@ public:
     void pace(bool pause, unsigned maxRoundsPerSecond, bool sequence);
     void setLayerReuse(bool reuse);
     void requestRetouch(u64 revision);
+    void archive(u64 revision, std::size_t through);
     std::optional<Update> takeUpdate(bool readyForNext);
 
 private:
@@ -69,6 +72,7 @@ private:
     unsigned speed = 0;
     bool sequence = false;
     bool retouchRequested = false;
+    std::size_t archiveThrough = 0;
     const bool brush;
     std::atomic<bool> reuseLayers;
     std::thread worker;

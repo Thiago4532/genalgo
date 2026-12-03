@@ -33,6 +33,8 @@ namespace fs = std::filesystem;
 constexpr f32 canvasAspect = 4.f / 3.f;
 constexpr ImageFrame canvas{canvasAspect, 1.f};
 constexpr f32 pixelSize = 1.f / 720.f;
+constexpr std::size_t archiveSize = 24;
+constexpr i32 continuousBuffer = 64;
 enum class Playback { live, sequence, paint };
 
 u8 colorByte(f32 value) {
@@ -67,6 +69,30 @@ struct Command {
             result < minimum || result > maximum)
             throw std::runtime_error("Invalid studio control value");
         return result;
+    }
+
+    std::pair<f32, std::vector<Point<f32>>> erasePath() const {
+        std::string_view remaining(value);
+        auto readNumber = [&](int minimum, int maximum) {
+            auto comma = remaining.find(',');
+            auto field = remaining.substr(0, comma);
+            int number;
+            auto [end, error] = std::from_chars(field.data(), field.data() + field.size(), number);
+            if (error != std::errc{} || end != field.end() || number < minimum || number > maximum)
+                throw std::runtime_error("Invalid eraser path");
+            remaining.remove_prefix(comma == std::string_view::npos ? remaining.size() : comma + 1);
+            return number / 1000.f;
+        };
+        auto radius = readNumber(8, 120);
+        std::vector<Point<f32>> path;
+        while (!remaining.empty() && path.size() < 180) {
+            auto x = readNumber(0, 1000);
+            auto y = readNumber(0, 1000);
+            path.push_back({x, y});
+        }
+        if (path.empty() || !remaining.empty())
+            throw std::runtime_error("Invalid eraser path");
+        return {radius, std::move(path)};
     }
 };
 
@@ -117,21 +143,31 @@ public:
 private:
     void advancePaint(f32 seconds) {
         auto wasRetouching = retouchPending || paint.retouching();
-        if (!paused) {
-            paint.advance(seconds, motion / 100.f);
-            if (!paint.painting() && !retouchPending && !retouchSettled && retouch && status == "running" &&
+        bool changedBackdrop = false;
+        if (!paused && !eraser) {
+            paint.advance(seconds, motion / 100.f, fast);
+            if (continuous && paint.count() >= archiveSize) {
+                setBackdrop(paint.archive(backdrop, archiveSize));
+                archived += archiveSize;
+                session.archive(revision, archived);
+                changedBackdrop = true;
+            }
+            if (!continuous && !paint.painting() && !retouchPending && !retouchSettled && retouch && status == "running" &&
                 paint.count() >= std::size_t(strokeLimit)) {
                 retouchPending = true;
                 session.requestRetouch(revision);
             }
         }
-        if (acceptedCount != paint.count() || wasRetouching != (retouchPending || paint.retouching())) {
-            acceptedCount = paint.count();
+        auto count = archived + paint.count();
+        if (changedBackdrop || (!continuous && acceptedCount != count) ||
+            wasRetouching != (retouchPending || paint.retouching())) {
+            acceptedCount = count;
             publishState();
         }
     }
 
     void select(std::size_t index) {
+        setEraser(false);
         if (playback == Playback::paint)
             beginPaint(keepCanvas);
         else
@@ -159,10 +195,10 @@ private:
         }
         backdrop = std::move(next);
         backdropId = backdrop ? ++backdropSerial : 0;
-        if (png.empty())
-            sendPacket('B', {});
-        else
-            sendPacket('B', {reinterpret_cast<char const*>(png.data()), png.size()});
+        std::string packet(reinterpret_cast<char const*>(&backdropId), sizeof(backdropId));
+        if (!png.empty())
+            packet.append(reinterpret_cast<char const*>(png.data()), png.size());
+        sendPacket('C', packet);
     }
 
     void beginPaint(bool keep) {
@@ -178,10 +214,46 @@ private:
         }
         paint.reset();
         animation.reset();
-        acceptedCount = 0;
+        archived = acceptedCount = 0;
     }
 
-    void setPace() { session.pace(paused, searchSpeed, playback == Playback::sequence); }
+    void setPace() { session.pace(paused || eraser, searchSpeed, playback == Playback::sequence); }
+
+    void setEraser(bool next) {
+        eraser = next;
+        setPace();
+    }
+
+    void setContinuous(bool next) {
+        if (continuous == next)
+            return;
+        continuous = next;
+        if (playback == Playback::paint) {
+            setEraser(false);
+            beginPaint(true);
+            status = "loading";
+            reopen();
+        }
+    }
+
+    void erase(Command const& cmd) {
+        if (!eraser || !active || playback != Playback::paint)
+            return;
+        auto [radius, path] = cmd.erasePath();
+        auto visible = paint.freeze(backdrop);
+        auto edited = std::make_shared<PaintSurface>();
+        if (visible)
+            edited->pixels = visible->pixels;
+        else
+            edited->pixels.assign(PaintSurface::width * PaintSurface::height, Vec3f(0.f, 0.f, 0.f));
+        edited->erase(path, radius);
+        setBackdrop(std::move(edited));
+        ++eraseEdits;
+        archived = continuous ? archived + paint.count() : 0;
+        paint.reset();
+        acceptedCount = archived;
+        reopen(true);
+    }
 
     void setPlayback(Playback next) {
         if (playback == next)
@@ -191,12 +263,17 @@ private:
         if (enteringPaint) {
             beginPaint(keepCanvas);
         } else if (leavingPaint) {
-            auto visible = paint.committed();
-            if (!paint.retouching() && paint.reveal() > 0.f)
-                visible.push_back(*paint.painting());
-            acceptedCount = visible.size();
-            animation.reset(visible);
-            paint.reset();
+            setEraser(false);
+            if (continuous || paint.retouching()) {
+                beginPaint(true);
+            } else {
+                auto visible = paint.committed();
+                if (paint.reveal() > 0.f)
+                    visible.push_back(*paint.painting());
+                acceptedCount = visible.size();
+                animation.reset(visible);
+                paint.reset();
+            }
         }
         playback = next;
         setPace();
@@ -220,8 +297,10 @@ private:
         }
         auto const& image = images[*active];
         auto minimum = static_cast<u8>(std::max(1, (opacity * 255 + 99) / 100));
+        const auto streaming = painting && continuous;
         session.open(++revision, full ? image.original : image.preview, std::move(visible), canvasAspect,
-                     {strokeLimit, minimum, painting}, reconfigured, backdrop);
+                     {streaming ? continuousBuffer : strokeLimit, minimum, painting,
+                      streaming ? std::optional(archived) : std::nullopt}, reconfigured, backdrop);
     }
 
     void command(Command const& cmd) {
@@ -237,7 +316,8 @@ private:
             auto next = cmd.number(1, sliderMax);
             if (strokeLimit != next) {
                 strokeLimit = next;
-                reopen(true);
+                if (playback != Playback::paint || !continuous)
+                    reopen(true);
             }
         } else if (cmd.name == "opacity") {
             auto next = cmd.number(0, 100);
@@ -260,9 +340,20 @@ private:
         } else if (cmd.name == "retouch") {
             retouch = cmd.number(0, 1);
             retouchSettled = false;
+            if (retouch)
+                setContinuous(false);
             if (!retouch && retouchPending)
                 reopen(true);
+        } else if (cmd.name == "continuous") {
+            setContinuous(cmd.number(0, 1));
+        } else if (cmd.name == "fast") {
+            fast = cmd.number(0, 1);
+        } else if (cmd.name == "eraser" && active && playback == Playback::paint) {
+            setEraser(cmd.number(0, 1));
+        } else if (cmd.name == "erase") {
+            erase(cmd);
         } else if (cmd.name == "restart" && active && playback == Playback::paint) {
+            setEraser(false);
             beginPaint(false);
             paused = false;
             status = "loading";
@@ -350,6 +441,12 @@ private:
                 }
                 stateChanged = true;
             } else if (update->best) {
+                if (playback == Playback::paint && continuous) {
+                    if (update->firstStroke > archived || archived - update->firstStroke > update->best->size())
+                        return;
+                    auto stale = archived - update->firstStroke;
+                    update->best->erase(update->best->begin(), update->best->begin() + stale);
+                }
                 auto placement = ImageFrame::fit(canvasAspect, update->aspect);
                 for (auto& pose : *update->best)
                     for (auto& vertex : pose.vertices)
@@ -357,7 +454,7 @@ private:
                 auto count = update->best->size();
                 if (playback == Playback::paint) {
                     paint.aim(std::move(*update->best));
-                    count = paint.count();
+                    count = archived + paint.count();
                 } else if (animation.capacity() != std::size_t(strokeLimit)) {
                     animation.setLimit(strokeLimit, *update->best, canvas, pixelSize);
                 } else {
@@ -383,6 +480,8 @@ private:
                 .add("paused", int(paused)).add("sequence", int(playback == Playback::sequence)).add("full", int(full))
                 .add("playback", static_cast<i32>(playback)).add("keepCanvas", int(keepCanvas)).add("backdrop", backdropId)
                 .add("retouch", int(retouch)).add("retouching", int(retouchPending || paint.retouching()))
+                .add("continuous", int(continuous)).add("fast", int(fast)).add("eraser", int(eraser))
+                .add("eraseEdits", eraseEdits).add("canvasFrames", 1)
                 .add("reuse", int(reuse))
                 .add("images", [&](JSONSerializerState& json) {
                     auto list = json.serialize_array();
@@ -399,7 +498,7 @@ private:
     }
 
     void publishFrame() {
-        frame.clear();
+        frame.assign(reinterpret_cast<char const*>(&backdropId), sizeof(backdropId));
         if (playback == Playback::paint) {
             paint.marks(marks);
             for (auto mark : marks) {
@@ -407,7 +506,7 @@ private:
                 writeMark(frame, pose.vertices, pose.rgba, brushTextureIndex(pose.tip, pose.variant),
                           colorByte(1.f - mark.visible), mark.backwards);
             }
-            if (auto cursor = paint.cursor()) {
+            if (auto cursor = eraser ? std::nullopt : paint.cursor()) {
                 // The final record carries the brush tip and pen-up state instead of paint.
                 writeMark(frame, {cursor->position, cursor->position + cursor->direction, Point(cursor->radius, 0.f)},
                           cursor->rgba, 255, static_cast<u8>(cursor->lifted), cursor->eraser);
@@ -421,7 +520,7 @@ private:
             }
         }
         if (frame != sentFrame) {
-            sendPacket('F', frame);
+            sendPacket('P', frame);
             frame.swap(sentFrame);
         }
     }
@@ -440,7 +539,8 @@ private:
     u64 revision = 0;
     std::shared_ptr<PaintSurface const> backdrop;
     u32 backdropSerial = 0, backdropId = 0;
-    std::size_t acceptedCount = 0;
+    u32 eraseEdits = 0;
+    std::size_t acceptedCount = 0, archived = 0;
     i32 strokeLimit = globalCfg.maxTriangles;
     i32 sliderMax = std::max(1000, strokeLimit);
     int motion = 55, opacity = 20;
@@ -449,6 +549,7 @@ private:
     bool paused = false, full = false, keepCanvas = true;
     bool reuse = true;
     bool retouch = true, retouchPending = false, retouchSettled = false;
+    bool continuous = false, fast = false, eraser = false;
 };
 
 } // namespace

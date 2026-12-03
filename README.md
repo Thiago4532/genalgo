@@ -50,6 +50,10 @@ Replace `192.168.1.10` with the machine's local IP and open that address on port
 
 **Retouch** starts on. After the last stroke, Paint tries to improve one mark at a time and shows the eraser and brush for each accepted change. Turning it off lets the current gesture finish.
 
+**Continuous** keeps adding paint as long as it can improve the image. Older marks become part of the canvas so there is no stroke limit. **Fast** speeds up the brush animation in either paint mode.
+
+To edit the painting yourself, turn on **Eraser** and drag across any areas you want to clear. You can make several passes and change the eraser size. Turn it off or press **Esc** to let the brush paint again.
+
 **Reuse strokes** keeps looking for improvements after the painting reaches its stroke limit. The search refits the color, size, angle and position of existing marks in their own layer. It also tries moving some marks to new areas. In adaptive triangle CLI runs, `--reuse-layers` enables the corresponding layer search.
 
 ## Run

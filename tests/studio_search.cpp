@@ -357,6 +357,58 @@ void exerciseRetouchPlayback() {
             "After retouching, the finished painting did not match the accepted edit");
 }
 
+void exerciseContinuousPaint(std::filesystem::path const& image) {
+    constexpr std::size_t buffer = 12;
+    SearchSession session(nullptr, false, true);
+    session.open(1, image, {}, PaintSurface::frame.width, {buffer, 51, true, 0});
+    auto waitForFullBuffer = [&](std::size_t offset) {
+        for (;;) {
+            auto update = receive(session, 1, true);
+            if (update.firstStroke == offset && update.best && update.best->size() == buffer)
+                return update;
+        }
+    };
+    auto update = waitForFullBuffer(0);
+    auto id = update.best->at(5).id;
+    auto last = update.best->back().id;
+    session.archive(1, 5);
+    auto continued = waitForFullBuffer(5);
+    require(continued.best->front().id == id && continued.best->back().id > last,
+            "Continuous search lost queued strokes or stopped when it reached its buffer size");
+
+    auto placement = ImageFrame::fit(PaintSurface::frame.width, update.aspect);
+    for (auto& mark : *update.best)
+        for (auto& point : mark.vertices)
+            point = placement.toScene(point);
+    PaintPlayback paint;
+    paint.reset(*update.best);
+    auto before = paint.freeze({});
+    auto baked = paint.archive({}, 5);
+    require(paint.count() == buffer - 5 && paint.finished().front().id == id && paint.freeze(baked)->pixels == before->pixels,
+            "Archiving the first marks changed the drawing");
+
+    PaintPlayback standard, fast;
+    standard.aim(*update.best);
+    fast.aim(std::move(*update.best));
+    standard.advance(.35f, .55f);
+    fast.advance(.35f, .55f, true);
+    require(fast.count() > standard.count(), "Fast mode did not speed up the brush");
+}
+
+void exerciseEraser() {
+    PaintSurface surface;
+    surface.pixels.assign(PaintSurface::width * PaintSurface::height, Vec3f(1.f, 1.f, 1.f));
+    std::array path{Point(.15f, .3f), Point(.6f, .3f), Point(.6f, .6f)};
+    surface.erase(path, .04f);
+    std::array dot{Point(.8f, .8f)};
+    surface.erase(dot, .025f);
+    auto sample = [&](Point<f32> uv) { return surface.sample(PaintSurface::frame.toScene(uv)).x; };
+    require(sample({.2f, .3f}) == 0.f && sample({.6f, .5f}) == 0.f && sample({.8f, .8f}) == 0.f,
+            "The eraser missed part of the path or a subsequent tap");
+    require(sample({.35f, .45f}) == 1.f && sample({.75f, .3f}) == 1.f,
+            "The eraser changed paint outside its path");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -369,6 +421,8 @@ int main(int argc, char** argv) {
         exerciseBrushLayers();
         exercisePaintPlayback();
         exerciseRetouchPlayback();
+        exerciseContinuousPaint(argv[1]);
+        exerciseEraser();
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         return 1;

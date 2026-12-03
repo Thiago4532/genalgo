@@ -15,12 +15,15 @@ class BrushSearch {
 public:
     BrushSearch(Image const& image, Drawing const& seed, ImageFrame frame, i32 limit,
                 u8 minimumOpacity, u32& nextId, u32 randomSeed,
-                bool appendOnly = false, PaintSurface const* backdrop = nullptr);
+                bool appendOnly = false, PaintSurface const* backdrop = nullptr,
+                std::optional<std::size_t> archived = {});
 
     bool canStep(bool reuse) const;
     bool step(bool reuse);
     Drawing drawing() const;
     std::optional<PaintEdit> retouch();
+    std::size_t firstStroke() const { return archived.value_or(0); }
+    void archive(std::size_t through);
 
 private:
     struct Stroke {
@@ -62,6 +65,7 @@ private:
     PixelBounds patch{0, 0, -1, -1};
     std::size_t refinement = 0;
     std::size_t failedPlacements = 0;
+    std::optional<std::size_t> archived;
 };
 
 } // namespace genalgo::studio

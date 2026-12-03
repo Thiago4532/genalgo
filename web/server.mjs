@@ -39,6 +39,7 @@ const worker = spawn(resolve(options.binary), args, {
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 let state, stateMessage, brushMessage, frame, backdrop;
+const canvases = new Map();
 let imageIndexes = new Map();
 let available = true;
 
@@ -54,6 +55,9 @@ const controls = {
   keepCanvas: () => [0, 1],
   restart: () => [1, 1],
   retouch: () => [0, 1],
+  continuous: () => [0, 1],
+  fast: () => [0, 1],
+  eraser: () => [0, 1],
   full: () => [0, 1],
   reuse: () => [0, 1],
 };
@@ -110,7 +114,13 @@ worker.stdout.on('data', (chunk) => {
       broadcast(brushMessage);
     } else if (pending[4] === 66) {
       backdrop = payload.length ? payload : undefined;
-    } else if (pending[4] === 70) {
+    } else if (pending[4] === 67 && payload.length >= 4) {
+      const version = payload.readUInt32LE();
+      if (version) {
+        canvases.set(version, payload.subarray(4));
+        if (canvases.size > 4) canvases.delete(canvases.keys().next().value);
+      }
+    } else if (pending[4] === 70 || pending[4] === 80) {
       frame = payload;
       for (const socket of sockets.clients) sendFrame(socket);
     }
@@ -127,6 +137,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/canvas.js', ['canvas.js', 'text/javascript; charset=utf-8']],
+  ['/eraser.js', ['eraser.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
 ]);
 
@@ -174,10 +185,11 @@ async function serve(request, response) {
     return upload(request, response, url);
   if (request.method !== 'GET') return reply(response, 405, 'Method not allowed');
   if (url.pathname === '/paint-base') {
-    if (!backdrop || Number(url.searchParams.get('v')) !== state?.backdrop)
-      return reply(response, 404, 'Canvas not found');
-    response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': backdrop.length, 'Cache-Control': 'no-store' });
-    response.end(backdrop);
+    const version = Number(url.searchParams.get('v'));
+    const image = canvases.get(version) ?? (version === state?.backdrop ? backdrop : undefined);
+    if (!image) return reply(response, 404, 'Canvas not found');
+    response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': image.length, 'Cache-Control': 'no-store' });
+    response.end(image);
     return;
   }
 
@@ -224,6 +236,14 @@ server.on('upgrade', (request, socket, head) => {
       if (binary) return;
       try {
         const { name, value } = JSON.parse(raw.toString());
+        if (name === 'erase') {
+          if (!state?.eraser || !Array.isArray(value) || value.length < 3 || value.length > 361 || value.length % 2 !== 1) return;
+          const [radius, ...points] = value;
+          if (!Number.isInteger(radius) || radius < 8 || radius > 120 ||
+              points.some(point => !Number.isInteger(point) || point < 0 || point > 1000)) return;
+          command(name, value.join(','));
+          return;
+        }
         if (typeof name !== 'string' || !Object.hasOwn(controls, name)) return;
         const setting = name === 'select' && typeof value === 'string' ? imageIndexes.get(value) : value;
         if (!Number.isInteger(setting)) return;

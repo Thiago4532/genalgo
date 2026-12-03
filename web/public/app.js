@@ -1,4 +1,5 @@
 import { drawingCanvas } from './canvas.js';
+import { manualEraser } from './eraser.js';
 
 const element = (id) => document.getElementById(id);
 const render = drawingCanvas(element('art'), element('paint-cursor'));
@@ -7,17 +8,61 @@ document.documentElement.classList.toggle('spectator', readOnly);
 if (readOnly) document.querySelector('.watch-link').hidden = true;
 
 const ranges = ['strokes', 'motion', 'search', 'opacity'];
-const actions = ['play', 'live', 'sequence', 'paint', 'full', 'reuse', 'keep-canvas', 'retouch', 'start-over', ...ranges];
+const actions = ['play', 'live', 'sequence', 'paint', 'full', 'reuse', 'keep-canvas', 'retouch', 'continuous',
+  'eraser', 'eraser-size', 'fast', 'start-over', ...ranges];
 const pending = new Map();
 let socket, state;
 let connected = false;
 let unavailable = false;
 let uploads = 0;
 let shownBackdrop = 0;
+let loadingBackdrop;
+const eraser = manualEraser(element('art'), element('erase-preview'), element('eraser-ring'), element('eraser-size'),
+  path => send('erase', path));
 
 function send(name, value) {
-  if (connected && !readOnly)
-    socket.send(JSON.stringify({ name, value }));
+  if (!connected || readOnly) return false;
+  socket.send(JSON.stringify({ name, value }));
+  return true;
+}
+
+function showFrame(frame) {
+  const versioned = state?.canvasFrames === 1;
+  if (versioned && (frame.byteLength < 4 || (frame.byteLength - 4) % 32)) return;
+  const version = versioned ? new DataView(frame).getUint32(0, true) : (state?.backdrop ?? 0);
+  const marks = versioned ? frame.slice(4) : frame;
+  if (version === shownBackdrop || version === 0) {
+    loadingBackdrop = undefined;
+    if (!version && shownBackdrop !== 0) {
+      const image = element('paint-base');
+      image.hidden = true;
+      image.removeAttribute('src');
+    }
+    shownBackdrop = version;
+    render(marks);
+    eraser.displayed(version);
+    return;
+  }
+  if (loadingBackdrop?.version === version) {
+    loadingBackdrop.marks = marks;
+    return;
+  }
+
+  const load = loadingBackdrop = { version, marks };
+  const image = new Image();
+  image.alt = '';
+  image.src = `/paint-base?v=${version}`;
+  image.decode().then(() => {
+    if (load !== loadingBackdrop) return;
+    image.id = 'paint-base';
+    element('paint-base').replaceWith(image);
+    shownBackdrop = version;
+    loadingBackdrop = undefined;
+    render(load.marks);
+    eraser.displayed(version);
+  }).catch(() => {
+    if (load === loadingBackdrop) loadingBackdrop = undefined;
+  });
 }
 
 function labelImages(images) {
@@ -94,7 +139,8 @@ function sync() {
   updateGallery();
   const active = state?.images[state.active];
   const playback = state?.playback ?? Number(Boolean(state?.sequence));
-  const finished = playback === 2 && state.count >= state.strokes && !state.retouching;
+  const continuous = playback === 2 && Boolean(state?.continuous);
+  const finished = playback === 2 && !continuous && state.count >= state.strokes && !state.retouching;
   const canControl = connected && !unavailable && !readOnly;
   element('import').disabled = !canControl;
   for (const name of actions)
@@ -102,31 +148,32 @@ function sync() {
   element('title').textContent = active?.label ?? 'Untitled';
   element('empty').hidden = !connected || !!active;
   const connection = element('connection');
-  connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused && !finished);
+  connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' &&
+    !state.paused && !state.eraser && !finished);
   connection.textContent = !connected ? 'Connecting' : unavailable || state?.status === 'failed' ? 'Search unavailable' :
-    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : state?.retouching ? 'Retouching' :
+    state?.eraser ? 'Erasing' : state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : state?.retouching ? 'Retouching' :
     finished ? 'Finished' : active ? 'Painting' : 'Ready';
+  eraser.sync(canControl && playback === 2 && Boolean(state?.eraser), state?.eraseEdits ?? 0, state?.backdrop ?? 0);
   if (!state) return;
-  element('layers').textContent = active ? `${state.count} / ${state.strokes} strokes` : '';
+  element('layers').textContent = active && !continuous ? `${state.count} / ${state.strokes} strokes` : '';
   if (!uploads) element('notice').textContent = state.notice;
   element('full').checked = Boolean(state.full);
   element('paint').hidden = state.playback === undefined;
   element('paint-controls').hidden = playback !== 2;
   element('keep-canvas').checked = Boolean(state.keepCanvas);
-  element('retouch').hidden = state.retouch === undefined;
-  element('retouch').setAttribute('aria-pressed', String(Boolean(state.retouch)));
+  element('paint-method').hidden = state.retouch === undefined;
+  element('strokes-row').hidden = continuous;
+  element('retouch').setAttribute('aria-pressed', String(Boolean(state.retouch) && !continuous));
+  for (const mode of ['continuous', 'fast', 'eraser']) {
+    const button = element(mode);
+    button.hidden = state[mode] === undefined || (mode === 'fast' && playback !== 2);
+    button.setAttribute('aria-pressed', String(Boolean(state[mode])));
+  }
+  element('eraser-size-row').hidden = !state.eraser;
   element('reuse-row').hidden = state.reuse === undefined || playback === 2;
   element('reuse').checked = Boolean(state.reuse);
   for (const [mode, name] of ['live', 'sequence', 'paint'].entries())
     element(name).setAttribute('aria-pressed', String(playback === mode));
-  const backdrop = state.backdrop ?? 0;
-  if (backdrop !== shownBackdrop) {
-    shownBackdrop = backdrop;
-    const image = element('paint-base');
-    image.hidden = !backdrop;
-    if (backdrop) image.src = `/paint-base?v=${backdrop}`;
-    else image.removeAttribute('src');
-  }
   element('play').toggleAttribute('data-paused', Boolean(state.paused));
   element('play-text').textContent = state.paused ? 'Resume' : 'Pause';
   syncRanges();
@@ -141,20 +188,25 @@ function connect() {
   socket.addEventListener('open', () => {
     connected = true;
     unavailable = false;
+    shownBackdrop = -1;
     sync();
   });
   socket.addEventListener('close', () => {
     connected = false;
+    loadingBackdrop = undefined;
+    eraser.reset();
     sync();
     setTimeout(connect, 800);
   });
   socket.addEventListener('message', ({ data }) => {
     if (typeof data !== 'string') {
-      render(data);
+      showFrame(data);
       return;
     }
     const message = JSON.parse(data);
     if (message.type === 'state') {
+      if (state?.active !== message.active || state?.playback !== message.playback || state?.continuous !== message.continuous)
+        eraser.reset();
       state = { ...message, images: labelImages(message.images) };
       sync();
     } else if (message.type === 'brush') {
@@ -202,10 +254,13 @@ for (const [mode, name] of ['live', 'sequence', 'paint'].entries())
   element(name).addEventListener('click', () => send(state?.playback === undefined ? 'sequence' : 'playback', mode));
 element('keep-canvas').addEventListener('change', (event) => send('keepCanvas', Number(event.target.checked)));
 element('start-over').addEventListener('click', () => send('restart', 1));
-element('retouch').addEventListener('click', () => send('retouch', Number(!state.retouch)));
+element('retouch').addEventListener('click', () => send('retouch', Number(state.continuous || !state.retouch)));
+for (const mode of ['continuous', 'fast', 'eraser'])
+  element(mode).addEventListener('click', () => send(mode, Number(!state[mode])));
 element('full').addEventListener('change', (event) => send('full', Number(event.target.checked)));
 element('reuse').addEventListener('change', (event) => send('reuse', Number(event.target.checked)));
 document.addEventListener('keydown', (event) => {
+  if (event.code === 'Escape' && state?.eraser) send('eraser', 0);
   if (event.code === 'Space' && (event.target === document.body || event.target === element('art')) &&
       !element('play').disabled && !event.repeat) {
     event.preventDefault();

@@ -13,6 +13,7 @@ struct PaintSurface {
 
     std::vector<Vec3f> pixels;
     Vec3f sample(Point<f32> scene) const;
+    void erase(std::span<Point<f32> const> path, f32 radius);
 };
 
 struct PaintCursor {
@@ -34,7 +35,7 @@ public:
     void reset(Drawing painted = {});
     void aim(Drawing next);
     bool beginRetouch(PaintEdit edit);
-    void advance(f32 seconds, f32 motion);
+    void advance(f32 seconds, f32 motion, bool fast = false);
     void marks(std::vector<PaintMark>& visible) const;
     bool retouching() const { return edit.has_value(); }
 
@@ -45,6 +46,7 @@ public:
     f32 reveal() const;
     std::optional<PaintCursor> cursor() const;
     std::shared_ptr<PaintSurface const> freeze(std::shared_ptr<PaintSurface const> const& previous) const;
+    std::shared_ptr<PaintSurface const> archive(std::shared_ptr<PaintSurface const> const& previous, std::size_t count);
 
 private:
     Point<f32> origin() const;

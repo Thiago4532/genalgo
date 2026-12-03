@@ -137,6 +137,8 @@ struct Run {
     virtual bool canStep(bool reuse) const = 0;
     virtual void step(bool reuse) = 0;
     virtual std::optional<PaintEdit> retouch() { return {}; }
+    virtual std::size_t firstStroke() const { return 0; }
+    virtual void archive(std::size_t) {}
 
     ImageFrame frame;
     std::optional<Drawing> waypoint;
@@ -182,11 +184,13 @@ struct BrushRun final : Run {
     BrushRun(Drawing const& seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId,
              u32 seedValue, PaintSurface const* backdrop)
         : Run(frame), search(globalCfg.targetImage, seed, frame, limits.count, limits.minimumOpacity, nextId,
-                             seedValue, limits.appendOnly, backdrop) {}
+                             seedValue, limits.appendOnly, backdrop, limits.firstStroke) {}
 
     Drawing drawing() const override { return search.drawing(); }
     bool canStep(bool reuse) const override { return first || search.canStep(reuse); }
     std::optional<PaintEdit> retouch() override { return search.retouch(); }
+    std::size_t firstStroke() const override { return search.firstStroke(); }
+    void archive(std::size_t through) override { search.archive(through); }
 
     void step(bool reuse) override {
         changed |= search.canStep(reuse) && search.step(reuse);
@@ -221,6 +225,7 @@ void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visi
         urgent.reset();
         updates.clear();
         retouchRequested = false;
+        archiveThrough = 0;
     }
     wake.notify_one();
 }
@@ -251,6 +256,16 @@ void SearchSession::requestRetouch(u64 revision) {
         if (requested != revision)
             return;
         retouchRequested = true;
+    }
+    wake.notify_one();
+}
+
+void SearchSession::archive(u64 revision, std::size_t through) {
+    {
+        std::lock_guard lock(mutex);
+        if (requested != revision)
+            return;
+        archiveThrough = std::max(archiveThrough, through);
     }
     wake.notify_one();
 }
@@ -311,6 +326,10 @@ void SearchSession::work(EngineFactory createEngine) {
                 if (pending) {
                     next = std::exchange(pending, std::nullopt);
                 } else {
+                    if (run && archiveThrough) {
+                        run->archive(archiveThrough);
+                        archiveThrough = 0;
+                    }
                     const auto now = Clock::now();
                     auto nextUpdate = never;
                     auto nextRound = never;
@@ -335,7 +354,7 @@ void SearchSession::work(EngineFactory createEngine) {
                         else if (!sequence)
                             run->waypoint.reset();
                         queueUpdate(Update{.revision = revision, .best = std::move(best), .aspect = imageAspect(),
-                                           .appearanceOnly = appearanceOnly});
+                                           .appearanceOnly = appearanceOnly, .firstStroke = run->firstStroke()});
                         run->lastUpdate = now;
                         run->changed = false;
                         continue;
@@ -398,7 +417,7 @@ void SearchSession::work(EngineFactory createEngine) {
                     std::lock_guard lock(mutex);
                     if (revision == requested)
                         urgent = Update{.revision = revision, .best = std::move(resized), .aspect = aspect,
-                                        .reconfigured = true};
+                                        .reconfigured = true, .firstStroke = run->firstStroke()};
                 }
             } else if (doRetouch) {
                 auto edit = run->retouch();

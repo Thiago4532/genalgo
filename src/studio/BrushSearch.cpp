@@ -34,12 +34,13 @@ void pixels(PixelBounds area, i32 stride, Visit visit) {
 } // namespace
 
 BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame placement, i32 limit,
-                         u8 opacity, u32& nextId, u32 randomSeed, bool appendOnly, PaintSurface const* backdrop)
+                         u8 opacity, u32& nextId, u32 randomSeed, bool appendOnly, PaintSurface const* backdrop,
+                         std::optional<std::size_t> archived)
     : width(image.getWidth()), height(image.getHeight()), limit(limit),
       minimumOpacity(opacity / 255.f), appendOnly(appendOnly), frame{0, 0, width - 1, height - 1},
       columns((width + tileSize - 1) / tileSize), nextId(nextId), random(randomSeed),
       target(std::size_t(width) * height), canvas(target.size(), Vec3f(0, 0, 0)), weights(target.size()),
-      errors(std::size_t(columns) * ((height + tileSize - 1) / tileSize)) {
+      errors(std::size_t(columns) * ((height + tileSize - 1) / tileSize)), archived(archived) {
     for (std::size_t i = 0; i < target.size(); ++i) {
         auto pixel = image.getData() + i * 4;
         f32 alpha = pixel[3] / (255.f * 255.f);
@@ -52,7 +53,8 @@ BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame pla
         pixels(frame, 1, [&](i32 x, i32 y) {
             canvas[y * width + x] = backdrop->sample(placement.toScene({(x + .5f) / width, (y + .5f) / height}));
         });
-        backing = canvas;
+        if (!archived)
+            backing = canvas;
     }
 
     for (auto pose : seed) {
@@ -96,6 +98,15 @@ Drawing BrushSearch::drawing() const {
     for (auto const& stroke : strokes)
         result.push_back(toImage(stroke.pose));
     return result;
+}
+
+void BrushSearch::archive(std::size_t through) {
+    if (!archived || through <= *archived)
+        return;
+    auto count = std::min(through - *archived, strokes.size());
+    // The accepted strokes are already in the scored raster.
+    strokes.erase(strokes.begin(), strokes.begin() + count);
+    *archived += count;
 }
 
 Pose BrushSearch::toImage(Pose pose) const {
@@ -157,13 +168,15 @@ Pose BrushSearch::propose(i32 tile, i32 trial, std::optional<std::size_t> replac
     constexpr auto pi = std::numbers::pi_v<f32>;
     constexpr std::array tips{BrushTip::flat, BrushTip::dab, BrushTip::liner, BrushTip::flat,
                               BrushTip::dry, BrushTip::liner, BrushTip::dab, BrushTip::flat, BrushTip::liner};
+    auto placed = firstStroke() + strokes.size();
+    auto coarsePhase = archived ? 240 : std::min(limit, 550);
     BrushTip tip;
     if (replace) {
         tip = strokes[*replace].pose.tip;
-    } else if (strokes.size() < std::size_t(std::clamp(limit / 9, 4, 24))) {
+    } else if (placed < std::size_t(std::clamp(coarsePhase / 9, 4, 24))) {
         tip = trial % 5 < 3 ? BrushTip::flat : BrushTip::dab;
     } else {
-        tip = tips[(strokes.size() + failedPlacements / 3) % tips.size()];
+        tip = tips[(placed + failedPlacements / 3) % tips.size()];
     }
     auto left = (tile % columns) * tileSize;
     auto top = (tile / columns) * tileSize;
@@ -180,11 +193,14 @@ Pose BrushSearch::propose(i32 tile, i32 trial, std::optional<std::size_t> replac
             center = point;
         }
     }
-    auto progress = std::min(1.f, f32(strokes.size()) / std::min(limit, 550));
+    auto progress = std::min(1.f, f32(placed) / coarsePhase);
     constexpr std::array scales{.55f, .8f, 1.f, 1.25f, 1.85f, 2.6f};
     auto shortSide = f32(std::min(width, height));
-    auto length = std::clamp(shortSide * (.26f * std::exp(-4.1f * progress) + .019f) *
-        scales[trial % scales.size()] * randomBetween(.83f, 1.17f), 3.f, std::max(3.f, .41f * shortSide));
+    auto extent = .26f * std::exp(-4.1f * progress) + .019f;
+    if (archived && trial % 5 == 0)
+        extent = trial % 2 == 0 ? extent * .44f : std::max(extent, .09f);
+    auto length = std::clamp(shortSide * extent * scales[trial % scales.size()] * randomBetween(.83f, 1.17f),
+                             3.f, std::max(3.f, .41f * shortSide));
     if (tip == BrushTip::liner)
         length = std::min(length, std::max(5.f, .15f * shortSide));
     if (tip == BrushTip::dab)
@@ -446,7 +462,7 @@ bool BrushSearch::step(bool reuse) {
 }
 
 std::optional<PaintEdit> BrushSearch::retouch() {
-    if (strokes.empty())
+    if (archived || strokes.empty())
         return {};
     auto turn = refinement++;
     if (turn % 5 != 4) {
