@@ -6,17 +6,21 @@
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
 
 namespace genalgo::studio {
 
+struct PaintSurface;
+
 class SearchSession {
 public:
     struct DrawingLimits {
         i32 count;
         u8 minimumOpacity = 1;
+        bool appendOnly = false;
     };
 
     struct Update {
@@ -32,7 +36,7 @@ public:
     ~SearchSession();
 
     void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
-              DrawingLimits limits, bool reconfigured = false);
+              DrawingLimits limits, bool reconfigured = false, std::shared_ptr<PaintSurface const> backdrop = {});
     void pace(bool pause, unsigned maxRoundsPerSecond, bool sequence);
     void setLayerReuse(bool reuse);
     std::optional<Update> takeUpdate(bool readyForNext);
@@ -45,6 +49,7 @@ private:
         f32 canvasAspect;
         DrawingLimits limits;
         bool reconfigured;
+        std::shared_ptr<PaintSurface const> backdrop;
     };
 
     void work(EngineFactory createEngine);

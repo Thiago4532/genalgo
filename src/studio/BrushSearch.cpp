@@ -1,4 +1,5 @@
 #include "BrushSearch.hpp"
+#include "PaintPlayback.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -33,9 +34,9 @@ void pixels(PixelBounds area, i32 stride, Visit visit) {
 } // namespace
 
 BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame placement, i32 limit,
-                         u8 opacity, u32& nextId, u32 randomSeed)
+                         u8 opacity, u32& nextId, u32 randomSeed, bool appendOnly, PaintSurface const* backdrop)
     : width(image.getWidth()), height(image.getHeight()), limit(limit),
-      minimumOpacity(opacity / 255.f), frame{0, 0, width - 1, height - 1},
+      minimumOpacity(opacity / 255.f), appendOnly(appendOnly), frame{0, 0, width - 1, height - 1},
       columns((width + tileSize - 1) / tileSize), nextId(nextId), random(randomSeed),
       target(std::size_t(width) * height), canvas(target.size(), Vec3f(0, 0, 0)), weights(target.size()),
       errors(std::size_t(columns) * ((height + tileSize - 1) / tileSize)) {
@@ -47,6 +48,14 @@ BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame pla
         weights[i] = std::lerp(2.8f, 1.45f, f32(image.getWeights()[i]));
     }
 
+    if (backdrop) {
+        pixels(frame, 1, [&](i32 x, i32 y) {
+            canvas[y * width + x] = backdrop->sample(placement.toScene({(x + .5f) / width, (y + .5f) / height}));
+        });
+        if (!appendOnly)
+            backing = canvas;
+    }
+
     for (auto pose : seed) {
         for (auto& p : pose.vertices) {
             auto uv = placement.toImage(p);
@@ -55,17 +64,17 @@ BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame pla
         if (pose.rgba[3] <= 0.f)
             continue;
         limitBrushAspect(pose);
-        if (pose.rgba[3] < minimumOpacity) {
+        if (!appendOnly && pose.rgba[3] < minimumOpacity) {
             for (i32 c = 0; c < 3; ++c)
                 pose.rgba[c] *= pose.rgba[3] / minimumOpacity;
             pose.rgba[3] = minimumOpacity;
         }
         Stroke stroke(pose, frame);
-        if (!stroke.area.empty())
+        if (appendOnly || !stroke.area.empty())
             strokes.push_back(std::move(stroke));
     }
 
-    if (strokes.size() > std::size_t(limit)) {
+    if (!appendOnly && strokes.size() > std::size_t(limit)) {
         // Keep the broad underpainting and the most recent detail in their original order.
         auto keptBase = std::min<std::size_t>(strokes.size() / 3, (limit + 1) / 2);
         strokes.erase(strokes.begin() + keptBase, strokes.end() - (limit - keptBase));
@@ -78,7 +87,7 @@ BrushSearch::BrushSearch(Image const& image, Drawing const& seed, ImageFrame pla
 }
 
 bool BrushSearch::canStep(bool reuse) const {
-    return (strokes.size() < std::size_t(limit) || reuse) &&
+    return (strokes.size() < std::size_t(limit) || (reuse && !appendOnly)) &&
            std::ranges::any_of(errors, [](f64 error) { return error > 1e-8; });
 }
 
@@ -99,7 +108,7 @@ BrushSample BrushSearch::Stroke::sample(i32 x, i32 y) const {
 }
 
 void BrushSearch::Stroke::cacheMask() {
-    if (areaSize(area) > 16'384)
+    if (area.empty() || areaSize(area) > 16'384)
         return;
     samples.resize(areaSize(area));
     pixels(area, 1, [&](i32 x, i32 y) { samples[offset(area, x, y)] = geometry.sample({f32(x), f32(y)}); });
@@ -193,10 +202,15 @@ Pose BrushSearch::propose(i32 tile, i32 trial, std::optional<std::size_t> replac
         if (std::abs(dx) + std::abs(dy) > .008f)
             angle = std::remainder(std::atan2(dy, dx) + .5f * pi + randomBetween(-.5f, .5f), pi);
     }
+    if (appendOnly && !strokes.empty() && trial % 6 == 1) {
+        auto axis = strokes.back().geometry.axis;
+        angle = std::atan2(axis.y, axis.x) + randomBetween(-.28f, .28f);
+    }
     auto radius = tip == BrushTip::liner
         ? std::clamp(length * randomBetween(.047f, .115f), .86f, std::max(1.45f, .009f * shortSide))
         : std::max(1.f, length * randomBetween(.12f, .41f));
-    auto pose = brushPose(center, angle, length, radius, std::max(minimumOpacity, randomBetween(.78f, 1.f)), tip);
+    auto opacity = appendOnly && trial % 5 == 2 ? randomBetween(.48f, .82f) : randomBetween(.78f, 1.f);
+    auto pose = brushPose(center, angle, length, radius, std::max(minimumOpacity, opacity), tip);
     pose.variant = replace ? strokes[*replace].pose.variant : std::uniform_int_distribution<int>(0, brushVariants - 1)(random);
     return pose;
 }
@@ -241,6 +255,8 @@ f64 BrushSearch::fit(Stroke& stroke, i32 stride, bool sameDepth) const {
 f64 BrushSearch::preparePatch(PixelBounds area, std::size_t omitted, bool sameDepth) {
     patch = area;
     without.assign(areaSize(area), Vec3f(0, 0, 0));
+    if (!backing.empty())
+        pixels(area, 1, [&](i32 x, i32 y) { without[offset(area, x, y)] = backing[y * width + x]; });
     for (std::size_t i = 0; i < omitted; ++i)
         paint(strokes[i], area, without);
     if (sameDepth) {
@@ -278,6 +294,13 @@ bool BrushSearch::place(std::optional<std::size_t> replace) {
     for (i32 trial = 0; trial < trials; ++trial) {
         auto anchor = replace && trial % 5 == 0
             ? (patch.top / tileSize) * columns + patch.left / tileSize : problem(random);
+        if (appendOnly && !strokes.empty() && trial % 3 == 1) {
+            auto const& last = strokes.back().geometry;
+            auto middle = (last.start + last.end) / 2.f;
+            auto tx = std::clamp(i32(middle.x / tileSize) + i32(randomBetween(-2.9f, 2.9f)), 0, columns - 1);
+            auto ty = std::clamp(i32(middle.y / tileSize) + i32(randomBetween(-2.9f, 2.9f)), 0, (height - 1) / tileSize);
+            anchor = ty * columns + tx;
+        }
         Stroke stroke(propose(anchor, trial, replace), frame);
         if (stroke.area.empty())
             continue;
@@ -416,7 +439,7 @@ bool BrushSearch::refine(std::size_t index) {
 bool BrushSearch::step(bool reuse) {
     if (strokes.size() < std::size_t(limit))
         return place({});
-    if (!reuse)
+    if (!reuse || appendOnly)
         return false;
     auto turn = refinement++;
     if (turn % 5 != 4) {

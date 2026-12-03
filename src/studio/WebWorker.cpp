@@ -9,14 +9,15 @@
 #include "GlobalConfig.hpp"
 #include "JSONDeserializer.hpp"
 #include "JSONSerializer.hpp"
+#include "PaintPlayback.hpp"
 #include "SearchSession.hpp"
 #include "SignalHandler.hpp"
+#include <SFML/Graphics/Image.hpp>
 #include <algorithm>
 #include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
-#include <cstring>
 #include <iostream>
 #include <poll.h>
 #include <sstream>
@@ -32,6 +33,24 @@ namespace fs = std::filesystem;
 constexpr f32 canvasAspect = 4.f / 3.f;
 constexpr ImageFrame canvas{canvasAspect, 1.f};
 constexpr f32 pixelSize = 1.f / 720.f;
+enum class Playback { live, sequence, paint };
+
+u8 colorByte(f32 value) {
+    return static_cast<u8>(std::lround(255 * std::clamp(value, 0.f, 1.f)));
+}
+
+void writeMark(std::string& frame, std::array<Point<f32>, 3> const& points,
+               std::array<f32, 4> const& rgba, u8 style, u8 progress) {
+    for (auto p : points) {
+        frame.append(reinterpret_cast<char const*>(&p.x), sizeof(p.x));
+        frame.append(reinterpret_cast<char const*>(&p.y), sizeof(p.y));
+    }
+    for (auto channel : rgba)
+        frame.push_back(static_cast<char>(colorByte(channel)));
+    frame.push_back(static_cast<char>(style));
+    frame.push_back(static_cast<char>(progress));
+    frame.append(2, '\0');
+}
 
 struct Command {
     std::string name, value;
@@ -83,7 +102,16 @@ public:
             auto now = Clock::now();
             auto seconds = std::min(.05f, std::chrono::duration<f32>(now - previous).count());
             previous = now;
-            animation.advance(seconds, motionFrequency(motion / 100.f), sequence);
+            if (playback == Playback::paint) {
+                if (!paused)
+                    paint.advance(seconds, motion / 100.f);
+                if (acceptedCount != paint.count()) {
+                    acceptedCount = paint.count();
+                    publishState();
+                }
+            } else {
+                animation.advance(seconds, motionFrequency(motion / 100.f), playback == Playback::sequence);
+            }
             publishFrame();
             std::this_thread::sleep_until(now + interval);
         }
@@ -92,22 +120,95 @@ public:
 
 private:
     void select(std::size_t index) {
+        if (playback == Playback::paint)
+            beginPaint(keepCanvas);
+        else
+            animation.hold();
         active = index;
-        animation.hold();
         status = "loading";
         notice.clear();
         reopen();
+    }
+
+    void setBackdrop(std::shared_ptr<PaintSurface const> next) {
+        if (next == backdrop)
+            return;
+        std::vector<sf::Uint8> png;
+        if (next) {
+            std::vector<sf::Uint8> rgba;
+            rgba.reserve(next->pixels.size() * 4);
+            for (auto rgb : next->pixels) {
+                rgba.insert(rgba.end(), {colorByte(rgb.x), colorByte(rgb.y), colorByte(rgb.z), 255});
+            }
+            sf::Image image;
+            image.create(PaintSurface::width, PaintSurface::height, rgba.data());
+            if (!image.saveToMemory(png, "png"))
+                throw std::runtime_error("Could not preserve the painted canvas");
+        }
+        backdrop = std::move(next);
+        backdropId = backdrop ? ++backdropSerial : 0;
+        if (png.empty())
+            sendPacket('B', {});
+        else
+            sendPacket('B', {reinterpret_cast<char const*>(png.data()), png.size()});
+    }
+
+    void beginPaint(bool keep) {
+        if (keep) {
+            if (playback != Playback::paint) {
+                Drawing visible;
+                animation.capture(visible);
+                paint.reset(std::move(visible));
+            }
+            setBackdrop(paint.freeze(backdrop));
+        } else {
+            setBackdrop({});
+        }
+        paint.reset();
+        animation.reset();
+        acceptedCount = 0;
+    }
+
+    void setPace() { session.pace(paused, searchSpeed, playback == Playback::sequence); }
+
+    void setPlayback(Playback next) {
+        if (playback == next)
+            return;
+        auto enteringPaint = next == Playback::paint;
+        auto leavingPaint = playback == Playback::paint;
+        if (enteringPaint) {
+            beginPaint(keepCanvas);
+        } else if (leavingPaint) {
+            auto visible = paint.committed();
+            if (paint.reveal() > 0.f)
+                visible.push_back(*paint.painting());
+            acceptedCount = visible.size();
+            animation.reset(visible);
+            paint.reset();
+        }
+        playback = next;
+        setPace();
+        if (active && (enteringPaint || leavingPaint)) {
+            status = "loading";
+            reopen(true);
+        }
     }
 
     void reopen(bool reconfigured = false) {
         if (!active)
             return;
         Drawing visible;
-        animation.capture(visible);
+        auto painting = playback == Playback::paint;
+        if (painting) {
+            visible = paint.committed();
+            paint.reset(visible);
+        } else {
+            animation.capture(visible);
+        }
         auto const& image = images[*active];
         auto minimum = static_cast<u8>(std::max(1, (opacity * 255 + 99) / 100));
         session.open(++revision, full ? image.original : image.preview, std::move(visible), canvasAspect,
-                     {strokeLimit, minimum}, reconfigured);
+                     {strokeLimit, minimum, painting}, reconfigured, backdrop);
     }
 
     void command(Command const& cmd) {
@@ -135,17 +236,26 @@ private:
             auto next = cmd.number(0, 1) != 0;
             if (full != next) {
                 full = next;
-                if (active)
-                    select(*active);
+                reopen(true);
             }
-        } else if (cmd.name == "pause" || cmd.name == "sequence" || cmd.name == "search") {
+        } else if (cmd.name == "playback") {
+            setPlayback(static_cast<Playback>(cmd.number(0, 2)));
+        } else if (cmd.name == "sequence") {
+            setPlayback(cmd.number(0, 1) ? Playback::sequence : Playback::live);
+        } else if (cmd.name == "keepCanvas") {
+            keepCanvas = cmd.number(0, 1);
+        } else if (cmd.name == "restart" && active && playback == Playback::paint) {
+            beginPaint(false);
+            paused = false;
+            status = "loading";
+            setPace();
+            reopen();
+        } else if (cmd.name == "pause" || cmd.name == "search") {
             if (cmd.name == "pause")
                 paused = cmd.number(0, 1);
-            if (cmd.name == "sequence")
-                sequence = cmd.number(0, 1);
             if (cmd.name == "search")
                 searchSpeed = cmd.number(0, 1024);
-            session.pace(paused, searchSpeed, sequence);
+            setPace();
         } else if (cmd.name == "motion") {
             motion = cmd.number(0, 100);
         } else if (cmd.name == "reuse") {
@@ -201,7 +311,7 @@ private:
             stateChanged = true;
         }
 
-        auto update = session.takeUpdate(!sequence || animation.readyForNext(pixelSize));
+        auto update = session.takeUpdate(playback != Playback::sequence || animation.readyForNext(pixelSize));
         if (update && update->revision == revision) {
             if (update->failed) {
                 status = "failed";
@@ -212,11 +322,15 @@ private:
                 for (auto& pose : *update->best)
                     for (auto& vertex : pose.vertices)
                         vertex = placement.toScene(vertex);
-                if (animation.capacity() != std::size_t(strokeLimit))
-                    animation.setLimit(strokeLimit, *update->best, canvas, pixelSize);
-                else
-                    animation.aim(*update->best, !update->appearanceOnly);
                 auto count = update->best->size();
+                if (playback == Playback::paint) {
+                    paint.aim(std::move(*update->best));
+                    count = paint.count();
+                } else if (animation.capacity() != std::size_t(strokeLimit)) {
+                    animation.setLimit(strokeLimit, *update->best, canvas, pixelSize);
+                } else {
+                    animation.aim(*update->best, !update->appearanceOnly);
+                }
                 stateChanged = stateChanged || status != "running" || count != acceptedCount;
                 status = "running";
                 acceptedCount = count;
@@ -234,7 +348,8 @@ private:
                 .add("active", active ? static_cast<i32>(*active) : -1).add("count", static_cast<u32>(acceptedCount))
                 .add("strokes", strokeLimit).add("maxStrokes", sliderMax)
                 .add("motion", motion).add("opacity", opacity).add("search", searchSpeed)
-                .add("paused", int(paused)).add("sequence", int(sequence)).add("full", int(full))
+                .add("paused", int(paused)).add("sequence", int(playback == Playback::sequence)).add("full", int(full))
+                .add("playback", static_cast<i32>(playback)).add("keepCanvas", int(keepCanvas)).add("backdrop", backdropId)
                 .add("reuse", int(reuse))
                 .add("images", [&](JSONSerializerState& json) {
                     auto list = json.serialize_array();
@@ -251,24 +366,28 @@ private:
     }
 
     void publishFrame() {
-        animation.captureVertices(vertices);
-        // Each stroke has six float coordinates, RGBA, and a padded brush-tip index.
-        constexpr auto strokeBytes = 6 * sizeof(f32) + 8;
-        frame.resize(vertices.size() / 3 * strokeBytes);
-        auto output = frame.data();
-        for (std::size_t i = 0; i < vertices.size(); i += 3) {
-            for (std::size_t j = i; j < i + 3; ++j) {
-                auto p = vertices[j].position;
-                std::memcpy(output, &p.x, sizeof(p.x));
-                output += sizeof(p.x);
-                std::memcpy(output, &p.y, sizeof(p.y));
-                output += sizeof(p.y);
+        frame.clear();
+        if (playback == Playback::paint) {
+            auto append = [&](Pose const& pose, f32 revealed) {
+                writeMark(frame, pose.vertices, pose.rgba, brushTextureIndex(pose.tip, pose.variant), colorByte(1.f - revealed));
+            };
+            for (auto const& pose : paint.finished())
+                append(pose, 1.f);
+            auto revealed = paint.reveal();
+            if (revealed > 0.f)
+                append(*paint.painting(), revealed);
+            if (auto cursor = paint.cursor()) {
+                // The final record carries the brush tip and pen-up state instead of paint.
+                writeMark(frame, {cursor->position, cursor->position + cursor->direction, Point(cursor->radius, 0.f)},
+                          cursor->rgba, 255, static_cast<u8>(cursor->lifted));
             }
-            for (f32 channel : vertices[i].rgba)
-                *output++ = static_cast<char>(std::lround(255 * std::clamp(channel, 0.f, 1.f)));
-            *output++ = static_cast<char>(brushTextureIndex(vertices[i].tip, vertices[i].variant));
-            std::fill_n(output, 3, '\0');
-            output += 3;
+        } else {
+            animation.captureVertices(vertices);
+            for (std::size_t i = 0; i < vertices.size(); i += 3) {
+                auto const& first = vertices[i];
+                writeMark(frame, {first.position, vertices[i + 1].position, vertices[i + 2].position},
+                          first.rgba, brushTextureIndex(first.tip, first.variant), 0);
+            }
         }
         if (frame != sentFrame) {
             sendPacket('F', frame);
@@ -278,6 +397,7 @@ private:
 
     Gallery gallery;
     Animation animation;
+    PaintPlayback paint;
     SearchSession session;
     std::vector<GalleryImage> images;
     std::unordered_set<fs::path> uploads;
@@ -286,12 +406,15 @@ private:
     std::string notice, commands, frame, sentFrame;
     std::vector<CanvasVertex> vertices;
     u64 revision = 0;
+    std::shared_ptr<PaintSurface const> backdrop;
+    u32 backdropSerial = 0, backdropId = 0;
     std::size_t acceptedCount = 0;
     i32 strokeLimit = globalCfg.maxTriangles;
     i32 sliderMax = std::max(1000, strokeLimit);
     int motion = 55, opacity = 20;
     unsigned searchSpeed = 0;
-    bool paused = false, sequence = false, full = false;
+    Playback playback = Playback::live;
+    bool paused = false, full = false, keepCanvas = true;
     bool reuse = true;
 };
 

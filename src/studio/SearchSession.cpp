@@ -178,8 +178,10 @@ struct TriangleRun final : Run {
 };
 
 struct BrushRun final : Run {
-    BrushRun(Drawing const& seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId, u32 seedValue)
-        : Run(frame), search(globalCfg.targetImage, seed, frame, limits.count, limits.minimumOpacity, nextId, seedValue) {}
+    BrushRun(Drawing const& seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId,
+             u32 seedValue, PaintSurface const* backdrop)
+        : Run(frame), search(globalCfg.targetImage, seed, frame, limits.count, limits.minimumOpacity, nextId,
+                             seedValue, limits.appendOnly, backdrop) {}
 
     Drawing drawing() const override { return search.drawing(); }
     bool canStep(bool reuse) const override { return first || search.canStep(reuse); }
@@ -209,11 +211,11 @@ SearchSession::~SearchSession() {
 }
 
 void SearchSession::open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
-                         DrawingLimits limits, bool reconfigured) {
+                         DrawingLimits limits, bool reconfigured, std::shared_ptr<PaintSurface const> backdrop) {
     {
         std::lock_guard lock(mutex);
         requested = revision;
-        pending = Target{revision, std::move(image), std::move(visible), canvasAspect, limits, reconfigured};
+        pending = Target{revision, std::move(image), std::move(visible), canvasAspect, limits, reconfigured, std::move(backdrop)};
         urgent.reset();
         updates.clear();
     }
@@ -359,7 +361,8 @@ void SearchSession::work(EngineFactory createEngine) {
                 auto aspect = imageAspect();
                 auto frame = ImageFrame::fit(next->canvasAspect, aspect);
                 if (brush) {
-                    run = std::make_unique<BrushRun>(next->visible, frame, next->limits, nextId, globalCfg.seed + u32(revision));
+                    run = std::make_unique<BrushRun>(next->visible, frame, next->limits, nextId,
+                                                     globalCfg.seed + u32(revision), next->backdrop.get());
                 } else {
                     auto seed = makeSeed(next->visible, frame, image, nextId, next->limits.minimumOpacity);
                     seed = fitBudget(std::move(seed), image, next->limits.count);

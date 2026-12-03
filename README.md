@@ -46,6 +46,8 @@ Replace `192.168.1.10` with the machine's local IP and open that address on port
 
 `--dev` reloads browser files as they change and keeps the search running. The brush search runs on the CPU. WebGL renders the painting in the browser using the same coverage and pigment textures as the search and desktop Studio.
 
+**Paint** shows the brush moving across the canvas and laying down one stroke at a time. Turn on **Keep canvas** to paint over the current image when you switch targets. **Start over** clears the current canvas and paints the selected image again. **Motion speed** sets the pace of the brush, and **Search speed** sets how quickly it plans the next marks.
+
 **Reuse strokes** keeps looking for improvements after the painting reaches its stroke limit. The search refits the color, size, angle and position of existing marks in their own layer. It also tries moving some marks to new areas. In adaptive triangle CLI runs, `--reuse-layers` enables the corresponding layer search.
 
 ## Run

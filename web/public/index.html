@@ -30,7 +30,11 @@
         </div>
       </div>
       <div class="viewport">
-        <canvas id="art" aria-label="Animated brush painting"></canvas>
+        <div class="canvas-paper">
+          <img id="paint-base" alt="" hidden>
+          <canvas id="art" aria-label="Animated brush painting"></canvas>
+          <div id="paint-cursor" aria-hidden="true" hidden><span></span><span></span><span></span></div>
+        </div>
         <div id="empty" class="canvas-message" hidden>Import an image to begin</div>
       </div>
       <footer class="work-footer">
@@ -52,6 +56,11 @@
         <div class="segmented" role="group" aria-label="Playback">
           <button id="live" type="button" aria-pressed="true" disabled>Live</button>
           <button id="sequence" type="button" aria-pressed="false" disabled>Sequence</button>
+          <button id="paint" type="button" aria-pressed="false" disabled hidden>Paint</button>
+        </div>
+        <div id="paint-controls" hidden>
+          <label class="switch-row">Keep canvas <input id="keep-canvas" type="checkbox" role="switch" checked disabled></label>
+          <button id="start-over" class="quiet-button" type="button" disabled>Start over</button>
         </div>
         <div class="slider">
           <div><label for="strokes">Brush strokes</label><output for="strokes" id="strokes-value">450</output></div>

@@ -91,6 +91,17 @@ f32 motionFrequency(f32 slider) {
     return slow * std::pow(fast / slow, slider);
 }
 
+void Animation::reset(Drawing const& visible) {
+    tracks.clear();
+    waiting.clear();
+    dissolving.clear();
+    for (auto const& pose : visible) {
+        auto order = f32(tracks.size());
+        tracks.push_back({pose, pose, {}, order, order});
+    }
+    motionPhase = sequenceHandoff;
+}
+
 void Animation::setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize) {
     if (!brush && newLimit < limit) {
         std::unordered_set<u32> kept;

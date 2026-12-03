@@ -2,6 +2,7 @@
 #include "GlobalConfig.hpp"
 #include "studio/Brush.hpp"
 #include "studio/BrushSearch.hpp"
+#include "studio/PaintPlayback.hpp"
 #include "studio/SearchSession.hpp"
 #include <algorithm>
 #include <chrono>
@@ -279,6 +280,45 @@ void exerciseBrushLayers() {
     }
 }
 
+void exercisePaintPlayback() {
+    Pose first{{Point{-.32f, 0.f}, Point{.22f, 0.f}, Point{-.05f, .075f}}, {.9f, .2f, .2f, 1.f}, 1};
+    Pose second = first;
+    second.id = 2;
+    second.rgba = {.15f, .25f, .9f, 1.f};
+    for (auto& point : second.vertices)
+        point.y += .25f;
+
+    PaintPlayback paint;
+    paint.aim({first});
+    require(paint.cursor() && paint.cursor()->lifted && paint.reveal() == 0.f,
+            "The brush placed paint before reaching its first stroke");
+    paint.advance(.15f, .55f);
+    auto reveal = paint.reveal();
+    require(reveal > 0.f && reveal < 1.f && !paint.cursor()->lifted, "The brush skipped the visible sweep");
+    paint.aim({first, second});
+    require(paint.reveal() == reveal, "A search update restarted a stroke in progress");
+    auto partial = paint.freeze({});
+    require(partial && partial->sample({-.18f, 0.f}).x > .1f && partial->sample({.09f, 0.f}).x < .01f,
+            "The frozen canvas did not preserve exactly the revealed portion of the stroke");
+
+    paint.advance(1.f, .55f);
+    first.vertices[0].x += .2f;
+    paint.aim({first, second});
+    require(paint.count() == 2 && paint.finished()[0].vertices[0].x == -.32f && !paint.cursor(),
+            "A painted stroke changed after its brush lifted");
+    auto finished = paint.freeze({});
+    paint.reset();
+    require(paint.count() == 0 && paint.freeze(finished) == finished && !paint.freeze({}),
+            "Restarting the paint playback did not preserve the chosen canvas policy");
+
+    Image target(16, 16);
+    u32 nextId = 3;
+    BrushSearch appendOnly(target, {first, second}, PaintSurface::frame, 2, 255, nextId, 173, true, finished.get());
+    auto original = appendOnly.drawing();
+    require(original.size() == 2 && !appendOnly.canStep(true) && !appendOnly.step(true),
+            "An append-only painting tried to reuse a completed stroke at its limit");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -289,6 +329,7 @@ int main(int argc, char** argv) {
         exerciseLookahead(argv[1]);
         exerciseBrush(argv[1]);
         exerciseBrushLayers();
+        exercisePaintPlayback();
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         return 1;

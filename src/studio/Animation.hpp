@@ -19,6 +19,7 @@ public:
     explicit Animation(std::size_t limit, bool brush = false) : limit(limit), brush(brush) {}
 
     std::size_t capacity() const { return limit; }
+    void reset(Drawing const& visible = {});
     void setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize);
     void aim(Drawing const& best, bool restartMotion = true);
     void advance(f32 seconds, f32 frequency, bool sequence = false);

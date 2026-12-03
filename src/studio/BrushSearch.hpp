@@ -9,10 +9,13 @@
 
 namespace genalgo::studio {
 
+struct PaintSurface;
+
 class BrushSearch {
 public:
     BrushSearch(Image const& image, Drawing const& seed, ImageFrame frame, i32 limit,
-                u8 minimumOpacity, u32& nextId, u32 randomSeed);
+                u8 minimumOpacity, u32& nextId, u32 randomSeed,
+                bool appendOnly = false, PaintSurface const* backdrop = nullptr);
 
     bool canStep(bool reuse) const;
     bool step(bool reuse);
@@ -44,13 +47,14 @@ private:
 
     const i32 width, height, limit;
     const f32 minimumOpacity;
+    const bool appendOnly;
     const PixelBounds frame;
     static constexpr i32 tileSize = 20;
     const i32 columns;
     u32& nextId;
     std::mt19937 random;
     std::vector<Stroke> strokes;
-    std::vector<Vec3f> target, canvas, without, below;
+    std::vector<Vec3f> target, canvas, backing, without, below;
     std::vector<f32> transmission, weights;
     std::vector<f64> errors;
     PixelBounds patch{0, 0, -1, -1};

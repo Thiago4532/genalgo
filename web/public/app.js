@@ -1,18 +1,19 @@
 import { drawingCanvas } from './canvas.js';
 
 const element = (id) => document.getElementById(id);
-const render = drawingCanvas(element('art'));
+const render = drawingCanvas(element('art'), element('paint-cursor'));
 const readOnly = new URLSearchParams(location.search).has('view');
 document.documentElement.classList.toggle('spectator', readOnly);
 if (readOnly) document.querySelector('.watch-link').hidden = true;
 
 const ranges = ['strokes', 'motion', 'search', 'opacity'];
-const actions = ['play', 'live', 'sequence', 'full', 'reuse', ...ranges];
+const actions = ['play', 'live', 'sequence', 'paint', 'full', 'reuse', 'keep-canvas', 'start-over', ...ranges];
 const pending = new Map();
 let socket, state;
 let connected = false;
 let unavailable = false;
 let uploads = 0;
+let shownBackdrop = 0;
 
 function send(name, value) {
   if (connected && !readOnly)
@@ -92,6 +93,8 @@ function syncRanges() {
 function sync() {
   updateGallery();
   const active = state?.images[state.active];
+  const playback = state?.playback ?? Number(Boolean(state?.sequence));
+  const finished = playback === 2 && state.count >= state.strokes;
   const canControl = connected && !unavailable && !readOnly;
   element('import').disabled = !canControl;
   for (const name of actions)
@@ -99,17 +102,28 @@ function sync() {
   element('title').textContent = active?.label ?? 'Untitled';
   element('empty').hidden = !connected || !!active;
   const connection = element('connection');
-  connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused);
+  connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused && !finished);
   connection.textContent = !connected ? 'Connecting' : unavailable || state?.status === 'failed' ? 'Search unavailable' :
-    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : active ? 'Painting' : 'Ready';
+    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : finished ? 'Finished' : active ? 'Painting' : 'Ready';
   if (!state) return;
   element('layers').textContent = active ? `${state.count} / ${state.strokes} strokes` : '';
   if (!uploads) element('notice').textContent = state.notice;
   element('full').checked = Boolean(state.full);
-  element('reuse-row').hidden = state.reuse === undefined;
+  element('paint').hidden = state.playback === undefined;
+  element('paint-controls').hidden = playback !== 2;
+  element('keep-canvas').checked = Boolean(state.keepCanvas);
+  element('reuse-row').hidden = state.reuse === undefined || playback === 2;
   element('reuse').checked = Boolean(state.reuse);
-  element('live').setAttribute('aria-pressed', String(!state.sequence));
-  element('sequence').setAttribute('aria-pressed', String(Boolean(state.sequence)));
+  for (const [mode, name] of ['live', 'sequence', 'paint'].entries())
+    element(name).setAttribute('aria-pressed', String(playback === mode));
+  const backdrop = state.backdrop ?? 0;
+  if (backdrop !== shownBackdrop) {
+    shownBackdrop = backdrop;
+    const image = element('paint-base');
+    image.hidden = !backdrop;
+    if (backdrop) image.src = `/paint-base?v=${backdrop}`;
+    else image.removeAttribute('src');
+  }
   element('play').toggleAttribute('data-paused', Boolean(state.paused));
   element('play-text').textContent = state.paused ? 'Resume' : 'Pause';
   syncRanges();
@@ -181,8 +195,10 @@ for (const name of ranges) {
 }
 
 element('play').addEventListener('click', () => send('pause', state.paused ? 0 : 1));
-element('live').addEventListener('click', () => send('sequence', 0));
-element('sequence').addEventListener('click', () => send('sequence', 1));
+for (const [mode, name] of ['live', 'sequence', 'paint'].entries())
+  element(name).addEventListener('click', () => send(state?.playback === undefined ? 'sequence' : 'playback', mode));
+element('keep-canvas').addEventListener('change', (event) => send('keepCanvas', Number(event.target.checked)));
+element('start-over').addEventListener('click', () => send('restart', 1));
 element('full').addEventListener('change', (event) => send('full', Number(event.target.checked)));
 element('reuse').addEventListener('change', (event) => send('reuse', Number(event.target.checked)));
 document.addEventListener('keydown', (event) => {

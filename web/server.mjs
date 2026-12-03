@@ -38,7 +38,7 @@ const worker = spawn(resolve(options.binary), args, {
   env: { ...process.env, XDG_DATA_HOME: resolve(options.data) },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
-let state, stateMessage, brushMessage, frame;
+let state, stateMessage, brushMessage, frame, backdrop;
 let imageIndexes = new Map();
 let available = true;
 
@@ -50,6 +50,9 @@ const controls = {
   search: () => [0, 1024],
   pause: () => [0, 1],
   sequence: () => [0, 1],
+  playback: () => [0, 2],
+  keepCanvas: () => [0, 1],
+  restart: () => [1, 1],
   full: () => [0, 1],
   reuse: () => [0, 1],
 };
@@ -104,6 +107,8 @@ worker.stdout.on('data', (chunk) => {
       const [width, height, layers, channels] = payload;
       brushMessage = JSON.stringify({ type: 'brush', width, height, layers, channels, pixels: payload.subarray(4).toString('base64') });
       broadcast(brushMessage);
+    } else if (pending[4] === 66) {
+      backdrop = payload.length ? payload : undefined;
     } else if (pending[4] === 70) {
       frame = payload;
       for (const socket of sockets.clients) sendFrame(socket);
@@ -167,6 +172,13 @@ async function serve(request, response) {
   if (request.method === 'POST' && url.pathname === '/upload')
     return upload(request, response, url);
   if (request.method !== 'GET') return reply(response, 405, 'Method not allowed');
+  if (url.pathname === '/paint-base') {
+    if (!backdrop || Number(url.searchParams.get('v')) !== state?.backdrop)
+      return reply(response, 404, 'Canvas not found');
+    response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': backdrop.length, 'Cache-Control': 'no-store' });
+    response.end(backdrop);
+    return;
+  }
 
   let asset = assets.get(url.pathname);
   if (asset) {
