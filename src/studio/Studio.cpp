@@ -210,12 +210,17 @@ Window::Window(char const* initialImage, EngineFactory createEngine)
     window.create(size, "GenAlgo Studio", sf::Style::Default, sf::ContextSettings(0, 0, 4));
     window.setFramerateLimit(60);
     window.setKeyRepeatEnabled(false);
-    auto const& mask = brushMask();
-    std::vector<sf::Uint8> rgba(mask.size() * 4, 255);
-    for (std::size_t i = 0; i < mask.size(); ++i)
-        rgba[i * 4 + 3] = mask[i];
+    auto const& masks = brushMasks();
+    std::vector<sf::Uint8> rgba(brushMaskWidth * brushMaskHeight * brushTipCount * 4, 255);
+    std::size_t alpha = 3;
+    for (auto const& mask : masks) {
+        for (auto coverage : mask) {
+            rgba[alpha] = coverage;
+            alpha += 4;
+        }
+    }
     sf::Image stamp;
-    stamp.create(brushMaskWidth, brushMaskHeight, rgba.data());
+    stamp.create(brushMaskWidth, brushMaskHeight * brushTipCount, rgba.data());
     if (!brushTexture.loadFromImage(stamp))
         throw std::runtime_error("Could not create the brush texture");
     brushTexture.setSmooth(true);
@@ -597,8 +602,9 @@ void Window::paintCanvas(Layout const& layout) {
         auto corners = stroke.corners();
         auto const& c = frame[i].rgba;
         auto color = sf::Color(byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3]));
+        auto top = f32(static_cast<u8>(frame[i].tip) * brushMaskHeight);
         for (int k : {0, 1, 2, 0, 2, 3})
-            mesh.append(sf::Vertex({corners[k].x, corners[k].y}, color, textures[k]));
+            mesh.append(sf::Vertex({corners[k].x, corners[k].y}, color, {textures[k].x, textures[k].y + top}));
     }
     window.draw(mesh, &brushTexture);
     window.setView(previous);

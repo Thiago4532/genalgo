@@ -3,6 +3,7 @@
 #include "Brush.hpp"
 #include "Image.hpp"
 #include "Vec.hpp"
+#include <optional>
 #include <random>
 #include <span>
 
@@ -22,17 +23,24 @@ private:
         Pose pose;
         BrushGeometry geometry;
         PixelBounds area;
+        std::vector<f32> mask;
 
-        Stroke(Pose pose, PixelBounds frame) : pose(pose), geometry(pose.vertices), area(geometry.bounds(frame)) {}
+        Stroke(Pose pose, PixelBounds frame) : pose(pose), geometry(pose.vertices, pose.tip), area(geometry.bounds(frame)) {}
+        f32 coverage(i32 x, i32 y) const;
+        void cacheMask();
     };
 
-    void paint(Stroke const& stroke, PixelBounds area, std::span<Vec3f> destination) const;
+    void paint(Stroke const& stroke, PixelBounds area, std::span<Vec3f> destination,
+               std::span<f32> transmission = {}) const;
     void updateErrors(PixelBounds area);
-    Pose propose(i32 tile, i32 trial, bool replacing);
-    f64 fit(Stroke& stroke, PixelBounds patch, std::span<Vec3f const> under, i32 stride) const;
+    Pose propose(i32 tile, i32 trial, std::optional<std::size_t> replace);
+    f64 preparePatch(PixelBounds area, std::size_t omitted, bool sameDepth);
+    void restorePatch();
+    f64 fit(Stroke& stroke, i32 stride, bool sameDepth) const;
+    bool place(std::optional<std::size_t> replace);
+    bool refine(std::size_t index);
     f32 randomBetween(f32 low, f32 high);
 
-    const Image& image;
     const i32 width, height, limit;
     const f32 minimumOpacity;
     const PixelBounds frame;
@@ -41,8 +49,12 @@ private:
     u32& nextId;
     std::mt19937 random;
     std::vector<Stroke> strokes;
-    std::vector<Vec3f> target, canvas, under;
+    std::vector<Vec3f> target, canvas, without, below;
+    std::vector<f32> transmission, weights;
     std::vector<f64> errors;
+    PixelBounds patch{0, 0, -1, -1};
+    std::size_t refinement = 0;
+    std::size_t failedPlacements = 0;
 };
 
 } // namespace genalgo::studio

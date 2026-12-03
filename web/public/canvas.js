@@ -1,5 +1,5 @@
 const aspect = 4 / 3;
-const stride = 28;
+const stride = 32;
 
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
@@ -17,8 +17,10 @@ function webglPainter(gl) {
     layout (location = 2) in vec2 handle;
     layout (location = 3) in vec4 rgba;
     layout (location = 4) in vec2 corner;
+    layout (location = 5) in float brushIndex;
     out vec4 color;
     out vec2 uv;
+    flat out mediump int tip;
     void main() {
       vec2 axis = b - a;
       vec2 normal = vec2(-axis.y, axis.x) / max(length(axis), 0.000001);
@@ -27,15 +29,17 @@ function webglPainter(gl) {
       gl_Position = vec4(p * vec2(1.5, -2.0), 0.0, 1.0);
       color = rgba;
       uv = corner;
+      tip = int(brushIndex);
     }
   `);
   const fragment = compile(gl, gl.FRAGMENT_SHADER, `#version 300 es
     precision mediump float;
-    uniform sampler2D brush;
+    uniform highp sampler2DArray brush;
     in vec4 color;
     in vec2 uv;
+    flat in mediump int tip;
     out vec4 outputColor;
-    void main() { outputColor = vec4(color.rgb, color.a * texture(brush, uv).r); }
+    void main() { outputColor = vec4(color.rgb, color.a * texture(brush, vec3(uv, float(tip))).r); }
   `);
   const program = gl.createProgram();
   gl.attachShader(program, vertex);
@@ -59,12 +63,15 @@ function webglPainter(gl) {
     gl.vertexAttribPointer(index, color ? 4 : 2, color ? gl.UNSIGNED_BYTE : gl.FLOAT, color, stride, index * 8);
     gl.vertexAttribDivisor(index, 1);
   }
+  gl.enableVertexAttribArray(5);
+  gl.vertexAttribPointer(5, 1, gl.UNSIGNED_BYTE, false, stride, 28);
+  gl.vertexAttribDivisor(5, 1);
   const texture = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -72,9 +79,9 @@ function webglPainter(gl) {
 
   let hasBrush = false;
   return {
-    setBrush(width, height, alpha) {
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, width, height, 0, gl.RED, gl.UNSIGNED_BYTE, alpha);
+    setBrush(width, height, layers, alpha) {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, width, height, layers, 0, gl.RED, gl.UNSIGNED_BYTE, alpha);
       hasBrush = true;
     },
     draw(frame, width, height) {
@@ -96,10 +103,11 @@ function canvasPainter(context) {
   const tint = stamp.getContext('2d');
   let hasBrush = false;
   return {
-    setBrush(width, height, alpha) {
+    setBrush(width, height, layers, alpha) {
       mask.width = stamp.width = width;
-      mask.height = stamp.height = height;
-      const image = maskContext.createImageData(width, height);
+      stamp.height = height;
+      mask.height = height * layers;
+      const image = maskContext.createImageData(width, mask.height);
       for (let i = 0; i < alpha.length; i++)
         image.data[i * 4 + 3] = alpha[i];
       maskContext.putImageData(image, 0, 0);
@@ -120,7 +128,8 @@ function canvasPainter(context) {
         if (radius < 0.000001) continue;
         const [red, green, blue, opacity] = new Uint8Array(frame, offset + 24, 4);
         tint.globalCompositeOperation = 'copy';
-        tint.drawImage(mask, 0, 0);
+        const tip = data.getUint8(offset + 28);
+        tint.drawImage(mask, 0, tip * stamp.height, stamp.width, stamp.height, 0, 0, stamp.width, stamp.height);
         tint.globalCompositeOperation = 'source-in';
         tint.fillStyle = `rgb(${red}, ${green}, ${blue})`;
         tint.fillRect(0, 0, stamp.width, stamp.height);
@@ -171,13 +180,22 @@ export function drawingCanvas(canvas) {
   });
   new ResizeObserver(redraw).observe(canvas);
   const render = (frame) => {
+    if (mask?.[2] === 1) {
+      const oldStride = 28;
+      if (frame.byteLength % oldStride) return;
+      const old = new Uint8Array(frame);
+      const expanded = new Uint8Array(old.length / oldStride * stride);
+      for (let offset = 0; offset < old.length; offset += oldStride)
+        expanded.set(old.subarray(offset, offset + oldStride), offset / oldStride * stride);
+      frame = expanded.buffer;
+    }
     if (frame.byteLength % stride) return;
     latest = frame;
     redraw();
   };
-  render.setBrush = (width, height, alpha) => {
-    if (!width || !height || alpha.length !== width * height) return;
-    mask = [width, height, alpha];
+  render.setBrush = (width, height, layers, alpha) => {
+    if (!width || !height || !layers || alpha.length !== width * height * layers) return;
+    mask = [width, height, layers, alpha];
     if (!lost) painter.setBrush(...mask);
     redraw();
   };

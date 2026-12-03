@@ -63,9 +63,9 @@ class Worker {
 public:
     Worker(char const* initialImage, EngineFactory createEngine)
         : animation(globalCfg.maxTriangles, true), session(createEngine, true, true), images(gallery.saved()) {
-        auto const& mask = brushMask();
-        std::string texture{char(brushMaskWidth), char(brushMaskHeight)};
-        texture.append(reinterpret_cast<char const*>(mask.data()), mask.size());
+        std::string texture{char(brushMaskWidth), char(brushMaskHeight), char(brushTipCount)};
+        for (auto const& mask : brushMasks())
+            texture.append(reinterpret_cast<char const*>(mask.data()), mask.size());
         sendPacket('M', texture);
         if (initialImage)
             gallery.add({fs::path(initialImage)});
@@ -252,8 +252,8 @@ private:
 
     void publishFrame() {
         animation.captureVertices(vertices);
-        // Each stroke has six float coordinates and four normalized color bytes.
-        constexpr auto strokeBytes = 6 * sizeof(f32) + 4;
+        // Each stroke has six float coordinates, RGBA, and a padded brush-tip index.
+        constexpr auto strokeBytes = 6 * sizeof(f32) + 8;
         frame.resize(vertices.size() / 3 * strokeBytes);
         auto output = frame.data();
         for (std::size_t i = 0; i < vertices.size(); i += 3) {
@@ -266,6 +266,9 @@ private:
             }
             for (f32 channel : vertices[i].rgba)
                 *output++ = static_cast<char>(std::lround(255 * std::clamp(channel, 0.f, 1.f)));
+            *output++ = static_cast<char>(vertices[i].tip);
+            std::fill_n(output, 3, '\0');
+            output += 3;
         }
         if (frame != sentFrame) {
             sendPacket('F', frame);

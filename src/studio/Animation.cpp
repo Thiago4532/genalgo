@@ -213,6 +213,8 @@ void Animation::aim(Drawing const& best, bool restartMotion) {
             if (lowerBound >= nearest.back().cost)
                 continue;
             auto const& from = tracks[i].shown;
+            if (brush && from.tip != best[j].tip)
+                continue;
             f32 color = 0;
             for (std::size_t k = 0; k < from.rgba.size(); ++k) {
                 auto delta = from.rgba[k] - best[j].rgba[k];
@@ -349,7 +351,7 @@ void Animation::captureVertices(std::vector<CanvasVertex>& vertices) const {
         color[3] *= opacity;
         if (color[3] >= visibleAlpha)
             for (auto p : pose.vertices)
-                vertices.push_back({p, color});
+                vertices.push_back({p, color, pose.tip});
     };
     auto appendPixels = [&](DissolvingLayer const& layer) {
         auto blend = std::min(1.f, layer.age / .14f);

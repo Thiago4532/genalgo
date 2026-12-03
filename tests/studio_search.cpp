@@ -1,6 +1,7 @@
 #include "FitnessEngine.hpp"
 #include "GlobalConfig.hpp"
 #include "studio/Brush.hpp"
+#include "studio/BrushSearch.hpp"
 #include "studio/SearchSession.hpp"
 #include <algorithm>
 #include <chrono>
@@ -207,13 +208,20 @@ void exerciseBrush(std::filesystem::path const& image) {
     }
     require(count == limit, "The brush search exceeded the stroke budget");
     auto frame = ImageFrame::fit(canvasAspect, update.aspect);
+    std::array<bool, brushTipCount> tips{};
+    f32 widest = 0.f, thinnest = 1.f;
     for (auto& mark : *update.best) {
         for (auto& p : mark.vertices)
             p = frame.toScene(p);
-        BrushGeometry geometry(mark.vertices);
+        BrushGeometry geometry(mark.vertices, mark.tip);
+        tips[static_cast<std::size_t>(mark.tip)] = true;
+        widest = std::max(widest, geometry.radius);
+        thinnest = std::min(thinnest, geometry.radius);
         require(geometry.valid() && geometry.coverage((geometry.start + geometry.end) / 2.f) > .5f,
                 "The painting contained an invalid brush stroke");
     }
+    require(std::ranges::all_of(tips, [](bool found) { return found; }) && widest > thinnest * 4.f,
+            "The painting did not mix large strokes with thin, distinct brush tips");
 
     session.pace(true, 0, true);
     auto visible = std::move(*update.best);
@@ -226,6 +234,43 @@ void exerciseBrush(std::filesystem::path const& image) {
     }), "Resizing the painting replaced visible stroke identities");
 }
 
+void exerciseBrushLayers() {
+    constexpr i32 side = 48;
+    Image image(side, side);
+    Pose under{{Point{6.f, 22.f}, Point{40.f, 22.f}, Point{23.f, 30.f}}, {.8f, .2f, .1f, .7f}, 11};
+    Pose over{{Point{24.f, 6.f}, Point{24.f, 42.f}, Point{17.f, 24.f}}, {.1f, .4f, .9f, .85f}, 12, BrushTip::round};
+    BrushGeometry first(under.vertices, under.tip), second(over.vertices, over.tip);
+    for (i32 y = 0; y < side; ++y) {
+        for (i32 x = 0; x < side; ++x) {
+            auto p = Point{f32(x), f32(y)};
+            auto a = first.coverage(p) * under.rgba[3];
+            auto b = second.coverage(p) * over.rgba[3];
+            auto pixel = image.getData() + 4 * (y * side + x);
+            for (i32 channel = 0; channel < 3; ++channel)
+                pixel[channel] = u8(std::lround(255 * std::lerp(under.rgba[channel] * a, over.rgba[channel], b)));
+            pixel[3] = 255;
+        }
+    }
+    auto pigment = under.rgba;
+    under.rgba = {.1f, .7f, .6f, pigment[3]};
+    Drawing seed{under, over};
+    auto frame = ImageFrame::fit(1.f, 1.f);
+    for (auto& mark : seed)
+        for (auto& p : mark.vertices)
+            p = frame.toScene({(p.x + .5f) / side, (p.y + .5f) / side});
+    u32 nextId = 13;
+    BrushSearch search(image, seed, frame, 2, 51, nextId, 173);
+    require(search.step(true), "The covered stroke could not be refined");
+    auto result = search.drawing();
+    require(result.size() == 2 && result[0].id == under.id && result[1].id == over.id,
+            "Refining a brush stroke reordered the paint layers");
+    for (i32 channel = 0; channel < 3; ++channel) {
+        auto value = result[0].rgba[channel] * result[0].rgba[3];
+        require(std::abs(value - pigment[channel] * pigment[3]) < .025f,
+                "Refining a brush stroke ignored the coverage of the upper layer");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -235,6 +280,7 @@ int main(int argc, char** argv) {
         exercise(argv[1]);
         exerciseLookahead(argv[1]);
         exerciseBrush(argv[1]);
+        exerciseBrushLayers();
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         return 1;

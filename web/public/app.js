@@ -141,7 +141,8 @@ function connect() {
       state = { ...message, images: labelImages(message.images) };
       sync();
     } else if (message.type === 'brush') {
-      render.setBrush(message.width, message.height, Uint8Array.from(atob(message.alpha), byte => byte.charCodeAt(0)));
+      render.setBrush(message.width, message.height, message.layers ?? 1,
+        Uint8Array.from(atob(message.alpha), byte => byte.charCodeAt(0)));
     } else if (message.type === 'style') {
       document.querySelector('link[rel="stylesheet"]').href = `/style.css?t=${Date.now()}`;
     } else if (message.type === 'reload') {
