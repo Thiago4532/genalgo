@@ -19,6 +19,7 @@ const { values: options } = parseArgs({ options: {
   image: { type: 'string' },
   binary: { type: 'string', default: join(root, 'build/genalgo') },
   data: { type: 'string', default: join(root, 'build/web-studio') },
+  'max-strokes': { type: 'string' },
   'max-triangles': { type: 'string' },
   dev: { type: 'boolean' },
 } });
@@ -30,19 +31,20 @@ await mkdir(resolve(options.data), { recursive: true });
 const staging = await mkdtemp(join(tmpdir(), 'genalgo-studio-'));
 const args = ['--studio-worker', '-e', options.engine];
 if (options.image) args.push('-i', resolve(options.image));
-if (options['max-triangles']) args.push('--max-triangles', options['max-triangles']);
+const strokeLimit = options['max-strokes'] ?? options['max-triangles'];
+if (strokeLimit) args.push('--max-strokes', strokeLimit);
 
 const worker = spawn(resolve(options.binary), args, {
   env: { ...process.env, XDG_DATA_HOME: resolve(options.data) },
   stdio: ['pipe', 'pipe', 'inherit'],
 });
-let state, stateMessage, frame;
+let state, stateMessage, brushMessage, frame;
 let imageIndexes = new Map();
 let available = true;
 
 const controls = {
   select: () => [0, (state?.images.length ?? 0) - 1],
-  triangles: () => [1, state?.maxTriangles ?? 1000],
+  strokes: () => [1, state?.maxStrokes ?? 1000],
   opacity: () => [0, 100],
   motion: () => [0, 100],
   search: () => [0, 1024],
@@ -98,6 +100,10 @@ worker.stdout.on('data', (chunk) => {
       imageIndexes = new Map(images.map(({ id }, index) => [id, index]));
       stateMessage = JSON.stringify({ type: 'state', ...state, images });
       broadcast(stateMessage);
+    } else if (pending[4] === 77) {
+      const [width, height] = payload;
+      brushMessage = JSON.stringify({ type: 'brush', width, height, alpha: payload.subarray(2).toString('base64') });
+      broadcast(brushMessage);
     } else if (pending[4] === 70) {
       frame = payload;
       for (const socket of sockets.clients) sendFrame(socket);
@@ -197,6 +203,7 @@ server.on('upgrade', (request, socket, head) => {
   sockets.handleUpgrade(request, socket, head, (client) => {
     client.on('error', () => client.terminate());
     if (!available) client.send(JSON.stringify({ type: 'unavailable' }));
+    if (brushMessage) client.send(brushMessage);
     if (stateMessage) client.send(stateMessage);
     sendFrame(client);
     if (url.searchParams.has('view')) return;

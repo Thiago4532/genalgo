@@ -51,6 +51,8 @@ add_library(genalgoCore OBJECT
   src/ColorRefit.cpp
   src/LayerFit.cpp
   src/studio/SearchSession.cpp
+  src/studio/Brush.cpp
+  src/studio/BrushSearch.cpp
 )
 target_compile_features(genalgoCore PUBLIC cxx_std_20)
 target_link_libraries(genalgoCore PUBLIC genalgoIncludes sfml-graphics OpenMP::OpenMP_CXX)

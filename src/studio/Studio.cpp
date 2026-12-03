@@ -1,6 +1,7 @@
 #include "Studio.hpp"
 
 #include "Animation.hpp"
+#include "Brush.hpp"
 #include "FilePicker.hpp"
 #include "Gallery.hpp"
 #include "GlobalConfig.hpp"
@@ -178,6 +179,7 @@ private:
     Animation animation;
     std::vector<CanvasVertex> frame;
     sf::VertexArray mesh{sf::Triangles};
+    sf::Texture brushTexture;
     std::vector<Card> cards;
     std::optional<std::filesystem::path> initial;
     std::optional<std::size_t> active;
@@ -199,7 +201,7 @@ private:
 };
 
 Window::Window(char const* initialImage, EngineFactory createEngine)
-    : session(createEngine, globalCfg.reuseLayers), animation(globalCfg.maxTriangles) {
+    : session(createEngine, true, true), animation(globalCfg.maxTriangles, true) {
     loadFont(regular, false);
     loadFont(heading, true);
     auto desktop = sf::VideoMode::getDesktopMode();
@@ -208,6 +210,15 @@ Window::Window(char const* initialImage, EngineFactory createEngine)
     window.create(size, "GenAlgo Studio", sf::Style::Default, sf::ContextSettings(0, 0, 4));
     window.setFramerateLimit(60);
     window.setKeyRepeatEnabled(false);
+    auto const& mask = brushMask();
+    std::vector<sf::Uint8> rgba(mask.size() * 4, 255);
+    for (std::size_t i = 0; i < mask.size(); ++i)
+        rgba[i * 4 + 3] = mask[i];
+    sf::Image stamp;
+    stamp.create(brushMaskWidth, brushMaskHeight, rgba.data());
+    if (!brushTexture.loadFromImage(stamp))
+        throw std::runtime_error("Could not create the brush texture");
+    brushTexture.setSmooth(true);
     try {
         for (auto& entry : gallery.saved())
             cards.push_back({std::move(entry), {}});
@@ -575,14 +586,21 @@ void Window::paintCanvas(Layout const& layout) {
     auto previous = window.getView();
     window.setView(viewport(layout.canvas, {-canvas.width / 2, -canvas.height / 2, canvas.width, canvas.height}));
     animation.captureVertices(frame);
-    mesh.resize(frame.size());
+    mesh.clear();
     auto byte = [](f32 value) { return sf::Uint8(std::lround(255 * std::clamp(value, 0.f, 1.f))); };
-    for (std::size_t i = 0; i < frame.size(); ++i) {
-        auto const& [p, c] = frame[i];
+    const std::array<sf::Vector2f, 4> textures{{{0, 0}, {brushMaskWidth, 0},
+        {brushMaskWidth, brushMaskHeight}, {0, brushMaskHeight}}};
+    for (std::size_t i = 0; i < frame.size(); i += 3) {
+        BrushGeometry stroke({frame[i].position, frame[i + 1].position, frame[i + 2].position});
+        if (!stroke.valid())
+            continue;
+        auto corners = stroke.corners();
+        auto const& c = frame[i].rgba;
         auto color = sf::Color(byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3]));
-        mesh[i] = sf::Vertex({p.x, p.y}, color);
+        for (int k : {0, 1, 2, 0, 2, 3})
+            mesh.append(sf::Vertex({corners[k].x, corners[k].y}, color, textures[k]));
     }
-    window.draw(mesh);
+    window.draw(mesh, &brushTexture);
     window.setView(previous);
 }
 
@@ -673,7 +691,7 @@ void Window::paintControls(Layout const& layout) {
     slider(opacity, "Min opacity", opacitySliderValue / 100.f, true);
     centered(std::to_string(opacitySliderValue) + "%", {opacity.left + opacity.width - 46, opacity.top, 46, 25},
              13, text, true);
-    slider(layout.triangles, "Triangles", f32(triangleSliderValue - 1) / (triangleSliderMax - 1), true);
+    slider(layout.triangles, "Brush strokes", f32(triangleSliderValue - 1) / (triangleSliderMax - 1), true);
     auto r = layout.triangles;
     centered(std::to_string(triangleSliderValue), {r.left + r.width - 46, r.top, 46, 25}, 13,
              triangleSliderFocused ? accent : text, true);

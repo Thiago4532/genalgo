@@ -6,7 +6,7 @@ const readOnly = new URLSearchParams(location.search).has('view');
 document.documentElement.classList.toggle('spectator', readOnly);
 if (readOnly) document.querySelector('.watch-link').hidden = true;
 
-const ranges = ['triangles', 'motion', 'search', 'opacity'];
+const ranges = ['strokes', 'motion', 'search', 'opacity'];
 const actions = ['play', 'live', 'sequence', 'full', 'reuse', ...ranges];
 const pending = new Map();
 let socket, state;
@@ -67,7 +67,7 @@ function drawRange(name, value) {
   input.value = value;
   const fill = 100 * (input.value - input.min) / (input.max - input.min);
   input.style.setProperty('--fill', `${fill}%`);
-  const text = name === 'triangles' ? String(value) :
+  const text = name === 'strokes' ? String(value) :
     name === 'search' && value === 100 ? 'Unlimited' : `${value}%`;
   element(`${name}-value`).textContent = text;
 }
@@ -79,7 +79,7 @@ function sliderSetting(name, value) {
 
 function syncRanges() {
   if (!state) return;
-  element('triangles').max = state.maxTriangles;
+  element('strokes').max = state.maxStrokes;
   for (const name of ranges) {
     const draft = pending.get(name);
     if (draft && draft.value === state[name] && !draft.timer) pending.delete(name);
@@ -101,9 +101,9 @@ function sync() {
   const connection = element('connection');
   connection.toggleAttribute('data-live', connected && !unavailable && state?.status === 'running' && !state.paused);
   connection.textContent = !connected ? 'Connecting' : unavailable || state?.status === 'failed' ? 'Search unavailable' :
-    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : active ? 'Searching' : 'Ready';
+    state?.paused ? 'Paused' : state?.status === 'loading' ? 'Loading' : active ? 'Painting' : 'Ready';
   if (!state) return;
-  element('layers').textContent = active ? `${state.count} / ${state.triangles} triangles` : '';
+  element('layers').textContent = active ? `${state.count} / ${state.strokes} strokes` : '';
   if (!uploads) element('notice').textContent = state.notice;
   element('full').checked = Boolean(state.full);
   element('reuse-row').hidden = state.reuse === undefined;
@@ -140,6 +140,8 @@ function connect() {
     if (message.type === 'state') {
       state = { ...message, images: labelImages(message.images) };
       sync();
+    } else if (message.type === 'brush') {
+      render.setBrush(message.width, message.height, Uint8Array.from(atob(message.alpha), byte => byte.charCodeAt(0)));
     } else if (message.type === 'style') {
       document.querySelector('link[rel="stylesheet"]').href = `/style.css?t=${Date.now()}`;
     } else if (message.type === 'reload') {

@@ -30,7 +30,7 @@
         </div>
       </div>
       <div class="viewport">
-        <canvas id="art" aria-label="Animated triangle drawing"></canvas>
+        <canvas id="art" aria-label="Animated brush painting"></canvas>
         <div id="empty" class="canvas-message" hidden>Import an image to begin</div>
       </div>
       <footer class="work-footer">
@@ -54,8 +54,8 @@
           <button id="sequence" type="button" aria-pressed="false" disabled>Sequence</button>
         </div>
         <div class="slider">
-          <div><label for="triangles">Triangles</label><output for="triangles" id="triangles-value">100</output></div>
-          <input id="triangles" type="range" min="1" max="1000" value="100" disabled>
+          <div><label for="strokes">Brush strokes</label><output for="strokes" id="strokes-value">450</output></div>
+          <input id="strokes" type="range" min="1" max="1000" value="450" disabled>
         </div>
         <div class="slider">
           <div><label for="motion">Motion speed</label><output for="motion" id="motion-value">55%</output></div>
@@ -70,7 +70,7 @@
           <input id="opacity" type="range" min="0" max="100" value="20" disabled>
         </div>
         <label class="switch-row">Full image <input id="full" type="checkbox" role="switch" disabled></label>
-        <label id="reuse-row" class="switch-row" hidden>Reuse triangles <input id="reuse" type="checkbox" role="switch" disabled></label>
+        <label id="reuse-row" class="switch-row" hidden>Reuse strokes <input id="reuse" type="checkbox" role="switch" disabled></label>
       </section>
     </aside>
   </main>

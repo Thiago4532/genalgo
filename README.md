@@ -23,15 +23,15 @@ Tested with GCC 14.1.1 and CUDA 12.5, and with GCC 15.3 and CUDA 13.3. GPUs test
 ./build/genalgo --studio -i examples/monalisa/monalisa.png
 ```
 
-The studio uses cached adaptive search with 100 triangles by default. When you switch images, the triangles on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
+The studio paints with 450 textured brush strokes by default. It starts with broad marks, then adds smaller marks in regions with more error. Some strokes follow contours in the source image. When you switch images, the strokes on screen become the starting drawing for the new image. Pause the search with **Space**, or set **Search speed** and **Motion speed** independently. **Full image** uses the original file for the search.
 
 **Live** follows improvements as they arrive. **Sequence** plays up to 32 queued poses at the pace set by **Motion speed**, while the search keeps running. When the queue fills, it keeps the next pose and makes room for newer improvements. Switching images clears the queue. Colors blend on their own schedule.
 
-The drawing responds as you drag **Triangles**. The slider goes up to 1,000 or the starting `--max-triangles` value if it is higher.
+The drawing responds as you drag **Brush strokes**. The slider goes up to 1,000 or the starting `--max-strokes` value if it is higher.
 
 **Min opacity** sets the search's opacity floor. The studio starts at 20%.
 
-Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again. The studio also accepts `--max-triangles` and `-e MT` or `-e ST`.
+Use **Import images** or **Ctrl+O** to add several images to the gallery. The Linux file picker uses Zenity. The gallery keeps a copy of each original, so you can reopen it with `./build/genalgo --studio` and switch between images without importing them again.
 
 ### Studio in the browser
 
@@ -44,9 +44,9 @@ npm start --prefix web -- --host 192.168.1.10 --port 8080 --dev --image examples
 
 Replace `192.168.1.10` with the machine's local IP and open that address on port 8080. All browsers share the same drawing and controls. **Watch view** opens the drawing without controls. The web gallery is stored in `build/web-studio`, or in the directory passed to `--data`.
 
-`--dev` reloads browser files as they change and keeps the search running. The web server uses CUDA by default. Pass `--engine MT` or `--engine ST` to search on the CPU.
+`--dev` reloads browser files as they change and keeps the search running. The brush search runs on the CPU. WebGL renders the painting in the browser using the same brush texture as the search and desktop Studio.
 
-**Reuse triangles** tries moving low-contribution layers to areas with more error once the drawing reaches its triangle limit. Covered layers and geometry outside the target frame get priority. The fitness still scores each proposal, and reused triangles keep their identities during animation. This is on by default in the browser. Pass `--reuse-layers` to enable it in the desktop Studio or an adaptive CLI run.
+**Reuse strokes** keeps looking for improvements after the painting reaches its stroke limit. A reused stroke retains its identity so it can move to the new position. In adaptive triangle CLI runs, `--reuse-layers` enables the corresponding layer search.
 
 ## Run
 

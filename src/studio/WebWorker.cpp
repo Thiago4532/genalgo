@@ -4,6 +4,7 @@
 #if defined(__unix__)
 
 #include "Animation.hpp"
+#include "Brush.hpp"
 #include "Gallery.hpp"
 #include "GlobalConfig.hpp"
 #include "JSONDeserializer.hpp"
@@ -61,7 +62,11 @@ void sendPacket(char type, std::string_view bytes) {
 class Worker {
 public:
     Worker(char const* initialImage, EngineFactory createEngine)
-        : animation(globalCfg.maxTriangles), session(createEngine, true), images(gallery.saved()) {
+        : animation(globalCfg.maxTriangles, true), session(createEngine, true, true), images(gallery.saved()) {
+        auto const& mask = brushMask();
+        std::string texture{char(brushMaskWidth), char(brushMaskHeight)};
+        texture.append(reinterpret_cast<char const*>(mask.data()), mask.size());
+        sendPacket('M', texture);
         if (initialImage)
             gallery.add({fs::path(initialImage)});
         else if (!images.empty())
@@ -102,7 +107,7 @@ private:
         auto const& image = images[*active];
         auto minimum = static_cast<u8>(std::max(1, (opacity * 255 + 99) / 100));
         session.open(++revision, full ? image.original : image.preview, std::move(visible), canvasAspect,
-                     {triangleLimit, minimum}, reconfigured);
+                     {strokeLimit, minimum}, reconfigured);
     }
 
     void command(Command const& cmd) {
@@ -114,10 +119,10 @@ private:
         }
         if (cmd.name == "select" && !images.empty()) {
             select(cmd.number(0, static_cast<int>(images.size() - 1)));
-        } else if (cmd.name == "triangles") {
+        } else if (cmd.name == "strokes") {
             auto next = cmd.number(1, sliderMax);
-            if (triangleLimit != next) {
-                triangleLimit = next;
+            if (strokeLimit != next) {
+                strokeLimit = next;
                 reopen(true);
             }
         } else if (cmd.name == "opacity") {
@@ -207,8 +212,8 @@ private:
                 for (auto& pose : *update->best)
                     for (auto& vertex : pose.vertices)
                         vertex = placement.toScene(vertex);
-                if (animation.capacity() != std::size_t(triangleLimit))
-                    animation.setLimit(triangleLimit, *update->best, canvas, pixelSize);
+                if (animation.capacity() != std::size_t(strokeLimit))
+                    animation.setLimit(strokeLimit, *update->best, canvas, pixelSize);
                 else
                     animation.aim(*update->best, !update->appearanceOnly);
                 auto count = update->best->size();
@@ -227,7 +232,7 @@ private:
             auto state = json.serialize_object();
             state.add("status", status).add("notice", std::string_view(notice))
                 .add("active", active ? static_cast<i32>(*active) : -1).add("count", static_cast<u32>(acceptedCount))
-                .add("triangles", triangleLimit).add("maxTriangles", sliderMax)
+                .add("strokes", strokeLimit).add("maxStrokes", sliderMax)
                 .add("motion", motion).add("opacity", opacity).add("search", searchSpeed)
                 .add("paused", int(paused)).add("sequence", int(sequence)).add("full", int(full))
                 .add("reuse", int(reuse))
@@ -247,9 +252,9 @@ private:
 
     void publishFrame() {
         animation.captureVertices(vertices);
-        // Each triangle has six float coordinates and four normalized color bytes.
-        constexpr auto triangleBytes = 6 * sizeof(f32) + 4;
-        frame.resize(vertices.size() / 3 * triangleBytes);
+        // Each stroke has six float coordinates and four normalized color bytes.
+        constexpr auto strokeBytes = 6 * sizeof(f32) + 4;
+        frame.resize(vertices.size() / 3 * strokeBytes);
         auto output = frame.data();
         for (std::size_t i = 0; i < vertices.size(); i += 3) {
             for (std::size_t j = i; j < i + 3; ++j) {
@@ -279,8 +284,8 @@ private:
     std::vector<CanvasVertex> vertices;
     u64 revision = 0;
     std::size_t acceptedCount = 0;
-    i32 triangleLimit = globalCfg.maxTriangles;
-    i32 sliderMax = std::max(1000, triangleLimit);
+    i32 strokeLimit = globalCfg.maxTriangles;
+    i32 sliderMax = std::max(1000, strokeLimit);
     int motion = 55, opacity = 20;
     unsigned searchSpeed = 0;
     bool paused = false, sequence = false, full = false;

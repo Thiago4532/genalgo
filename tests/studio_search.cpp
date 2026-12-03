@@ -1,5 +1,6 @@
 #include "FitnessEngine.hpp"
 #include "GlobalConfig.hpp"
+#include "studio/Brush.hpp"
 #include "studio/SearchSession.hpp"
 #include <algorithm>
 #include <chrono>
@@ -192,6 +193,39 @@ void exerciseLookahead(std::filesystem::path const& image) {
             "Switching targets did not seed the new sequence from the visible drawing");
 }
 
+void exerciseBrush(std::filesystem::path const& image) {
+    SearchSession session(nullptr, false, true);
+    constexpr i32 limit = 18;
+    constexpr f32 canvasAspect = 1.4f;
+    session.open(1, image, {}, canvasAspect, {limit});
+    auto update = receive(session, 1, true);
+    auto count = update.best->size();
+    while (count < limit) {
+        update = receive(session, 1, true);
+        require(update.best && update.best->size() > count, "The brush search did not grow the painting");
+        count = update.best->size();
+    }
+    require(count == limit, "The brush search exceeded the stroke budget");
+    auto frame = ImageFrame::fit(canvasAspect, update.aspect);
+    for (auto& mark : *update.best) {
+        for (auto& p : mark.vertices)
+            p = frame.toScene(p);
+        BrushGeometry geometry(mark.vertices);
+        require(geometry.valid() && geometry.coverage((geometry.start + geometry.end) / 2.f) > .5f,
+                "The painting contained an invalid brush stroke");
+    }
+
+    session.pace(true, 0, true);
+    auto visible = std::move(*update.best);
+    session.open(2, image, visible, canvasAspect, {9}, true);
+    auto resized = receive(session, 2, false);
+    require(resized.reconfigured && resized.best && resized.best->size() == 9,
+            "The brush budget did not resize the visible painting while paused");
+    require(std::ranges::all_of(*resized.best, [&](Pose const& mark) {
+        return std::ranges::find(visible, mark.id, &Pose::id) != visible.end();
+    }), "Resizing the painting replaced visible stroke identities");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -200,6 +234,7 @@ int main(int argc, char** argv) {
     try {
         exercise(argv[1]);
         exerciseLookahead(argv[1]);
+        exerciseBrush(argv[1]);
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -52,13 +52,13 @@ struct Alignment {
     f32 cost = std::numeric_limits<f32>::infinity();
 };
 
-Alignment align(Pose const& from, Pose const& to) {
+Alignment align(Pose const& from, Pose const& to, bool brush) {
     constexpr std::array<std::array<std::size_t, 3>, 6> permutations{{
         {0, 1, 2}, {1, 2, 0}, {2, 0, 1}, {0, 2, 1}, {2, 1, 0}, {1, 0, 2}
     }};
     auto winding = orientation(from) * orientation(to);
-    std::size_t first = winding < 0 ? 3 : 0;
-    auto last = winding == 0 ? permutations.size() : first + 3;
+    std::size_t first = !brush && winding < 0 ? 3 : 0;
+    auto last = brush ? 1 : (winding == 0 ? permutations.size() : first + 3);
     Alignment best;
     for (auto i = first; i < last; ++i) {
         auto order = permutations[i];
@@ -91,7 +91,7 @@ f32 motionFrequency(f32 slider) {
 }
 
 void Animation::setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize) {
-    if (newLimit < limit) {
+    if (!brush && newLimit < limit) {
         std::unordered_set<u32> kept;
         for (auto const& pose : best)
             kept.insert(pose.id);
@@ -180,7 +180,7 @@ void Animation::aim(Drawing const& best, bool restartMotion) {
     for (std::size_t j = 0; j < best.size(); ++j) {
         auto found = identities.find(best[j].id);
         if (found != identities.end())
-            match(found->second, j, align(tracks[found->second].shown, best[j]));
+            match(found->second, j, align(tracks[found->second].shown, best[j], brush));
     }
 
     struct Pair {
@@ -221,7 +221,7 @@ void Animation::aim(Drawing const& best, bool restartMotion) {
             color *= .012f;
             if (lowerBound + color >= nearest.back().cost)
                 continue;
-            auto alignment = align(from, best[j]);
+            auto alignment = align(from, best[j], brush);
             auto cost = alignment.cost / 3.f + color;
             if (cost >= nearest.back().cost)
                 continue;
@@ -254,7 +254,7 @@ void Animation::aim(Drawing const& best, bool restartMotion) {
         if (matchedGoal[j])
             continue;
         auto initial = best[j];
-        initial.vertices.fill(center(initial));
+        initial.vertices.fill(brush ? (initial.vertices[0] + initial.vertices[1]) / 2.f : center(initial));
         initial.rgba[3] = 0;
         waiting.push_back({initial, best[j], {}, f32(j), f32(j)});
     }

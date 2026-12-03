@@ -33,7 +33,7 @@ const char* searchModeName(SearchMode mode) {
 static ConfigResult print_usage(bool in_help = false) {
     FILE* out = in_help ? stdout : stderr;
     std::fprintf(out, "Usage: genalgo -i <image> [options]\n");
-    std::fprintf(out, "       genalgo --studio [-i <image>] [--max-triangles <n>] [-e <engine>]\n");
+    std::fprintf(out, "       genalgo --studio [-i <image>] [--max-strokes <n>]\n");
     std::fprintf(out, "Options:\n");
     std::fprintf(out, "  -i, --input <image>      Input image file\n");
     std::fprintf(out, "  -o, --output <svg>       Output SVG file\n");
@@ -52,7 +52,7 @@ static ConfigResult print_usage(bool in_help = false) {
     std::fprintf(out, "  --period <n>             Number of generations between renders/logging (default = 50)\n");
     std::fprintf(out, "  --generations <n>        Stop after n generations (0 = run until interrupted)\n");
     std::fprintf(out, "  --no-render              Disable rendering\n");
-    std::fprintf(out, "  --studio                 Open the interactive studio (default = 100 triangles)\n");
+    std::fprintf(out, "  --studio                 Open the brush studio (default = 450 strokes)\n");
     std::fprintf(out, "  --no-breed               Evaluate the current drawing or population without changing it\n");
     if (!in_help) return ConfigResult::error;
     std::fprintf(out, "Renderer keybindings:\n");
@@ -174,10 +174,10 @@ ConfigResult GlobalConfig::setup(int argc, char* argv[]) {
                 std::fprintf(stderr, "genalgo: --search requires a supported search mode\n");
                 return print_usage();
             }
-        } else if (is_lopt(arg, "max-triangles") || is_lopt(arg, "greedy-triangles")) {
+        } else if (is_lopt(arg, "max-triangles") || is_lopt(arg, "greedy-triangles") || is_lopt(arg, "max-strokes")) {
             u32 value;
             if (++i >= argc || !to_u32(argv[i], &value) || value == 0 || value > maxSupportedTriangles) {
-                std::fprintf(stderr, "genalgo: %s requires a triangle limit between 1 and %u\n",
+                std::fprintf(stderr, "genalgo: %s requires a limit between 1 and %u\n",
                              arg, maxSupportedTriangles);
                 return print_usage();
             }
@@ -275,7 +275,7 @@ void GlobalConfig::loadConstants() {
 
     // Number of triangles in each individual
     numTriangles = 100;
-    maxTriangles = requestedMaxTriangles.value_or(studio ? numTriangles : defaultMaxTriangles);
+    maxTriangles = requestedMaxTriangles.value_or(studio ? 450 : defaultMaxTriangles);
 
     // Number of elite individuals
     eliteSize = 2;

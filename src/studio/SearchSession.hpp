@@ -15,7 +15,7 @@ namespace genalgo::studio {
 class SearchSession {
 public:
     struct DrawingLimits {
-        i32 triangles;
+        i32 count;
         u8 minimumOpacity = 1;
     };
 
@@ -28,7 +28,7 @@ public:
         bool appearanceOnly = false;
     };
 
-    explicit SearchSession(EngineFactory createEngine, bool reuse = false);
+    explicit SearchSession(EngineFactory createEngine, bool reuse = false, bool brush = false);
     ~SearchSession();
 
     void open(u64 revision, std::filesystem::path image, Drawing visible, f32 canvasAspect,
@@ -60,6 +60,7 @@ private:
     bool paused = false;
     unsigned speed = 0;
     bool sequence = false;
+    const bool brush;
     std::atomic<bool> reuseLayers;
     std::thread worker;
 };

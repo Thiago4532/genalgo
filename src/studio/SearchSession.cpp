@@ -1,6 +1,7 @@
 #include "SearchSession.hpp"
 
 #include "BufferedSearch.hpp"
+#include "BrushSearch.hpp"
 #include "FitnessEngine.hpp"
 #include "GlobalConfig.hpp"
 #include "LayerFit.hpp"
@@ -130,31 +131,42 @@ bool geometryChanged(Drawing const& from, Drawing const& to, ImageFrame frame) {
 }
 
 struct Run {
-    Individual best;
-    BufferedState state;
-    BufferedSearch search;
+    explicit Run(ImageFrame frame) : frame(frame) {}
+    virtual ~Run() = default;
+    virtual Drawing drawing() const = 0;
+    virtual bool canStep(bool reuse) const = 0;
+    virtual void step(bool reuse) = 0;
+
     ImageFrame frame;
     std::optional<Drawing> waypoint;
-    i64 round = 0;
     bool changed = false;
     Clock::time_point lastUpdate{};
     Clock::time_point lastCheck{};
+};
 
-    Run(Individual seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId, FitnessEngine& engine)
-        : best(std::move(seed)),
-          state(BufferedSearch::start(best, limits.triangles, true, /*refineFirst=*/true)),
+struct TriangleRun final : Run {
+    Individual best;
+    BufferedState state;
+    BufferedSearch search;
+    FitnessEngine& engine;
+    i64 round = 0;
+
+    TriangleRun(Individual seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId, FitnessEngine& engine)
+        : Run(frame), best(std::move(seed)),
+          state(BufferedSearch::start(best, limits.count, true, /*refineFirst=*/true)),
           search(globalCfg.targetImage, state, globalCfg.greedyBatch.value_or(GlobalConfig::defaultGreedyBatch),
-                 limits.triangles, globalCfg.pruneCost.value_or(0) != 0, SearchMode::greedyAdaptiveCached, &nextId,
-                 limits.minimumOpacity), frame(frame) {
+                 limits.count, globalCfg.pruneCost.value_or(0) != 0, SearchMode::greedyAdaptiveCached, &nextId,
+                 limits.minimumOpacity), engine(engine) {
         // Score the visible seed against the new target before accepting an improvement.
         std::vector<Individual> candidates{best};
         engine.evaluateTiled(candidates);
         best = std::move(candidates.front());
     }
 
-    bool canStep() const { return round == 0 || best.getWeightedFitness() != 0; }
+    Drawing drawing() const override { return present(best, globalCfg.targetImage); }
+    bool canStep(bool) const override { return round == 0 || best.getWeightedFitness() != 0; }
 
-    void step(FitnessEngine& engine, bool reuseLayers) {
+    void step(bool reuseLayers) override {
         auto previous = best.getWeightedFitness();
         auto count = best.size();
         ++round;
@@ -165,10 +177,27 @@ struct Run {
     }
 };
 
+struct BrushRun final : Run {
+    BrushRun(Drawing const& seed, ImageFrame frame, SearchSession::DrawingLimits limits, u32& nextId, u32 seedValue)
+        : Run(frame), search(globalCfg.targetImage, seed, frame, limits.count, limits.minimumOpacity, nextId, seedValue) {}
+
+    Drawing drawing() const override { return search.drawing(); }
+    bool canStep(bool reuse) const override { return first || search.canStep(reuse); }
+
+    void step(bool reuse) override {
+        changed |= search.canStep(reuse) && search.step(reuse);
+        changed |= first && !waypoint;
+        first = false;
+    }
+
+    BrushSearch search;
+    bool first = true;
+};
+
 } // namespace
 
-SearchSession::SearchSession(EngineFactory createEngine, bool reuse)
-    : reuseLayers(reuse), worker(&SearchSession::work, this, createEngine) {}
+SearchSession::SearchSession(EngineFactory createEngine, bool reuse, bool brush)
+    : brush(brush), reuseLayers(reuse), worker(&SearchSession::work, this, createEngine) {}
 
 SearchSession::~SearchSession() {
     {
@@ -204,7 +233,11 @@ void SearchSession::pace(bool pause, unsigned maxRoundsPerSecond, bool useSequen
 }
 
 void SearchSession::setLayerReuse(bool reuse) {
-    reuseLayers.store(reuse, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(mutex);
+        reuseLayers.store(reuse, std::memory_order_relaxed);
+    }
+    wake.notify_one();
 }
 
 std::optional<SearchSession::Update> SearchSession::takeUpdate(bool readyForNext) {
@@ -263,20 +296,21 @@ void SearchSession::work(EngineFactory createEngine) {
                     const auto now = Clock::now();
                     auto nextUpdate = never;
                     auto nextRound = never;
+                    const bool canStep = run && run->canStep(reuseLayers.load(std::memory_order_relaxed));
                     if (run) {
                         if (run->changed)
-                            nextUpdate = paused || !run->canStep() ? now :
+                            nextUpdate = paused || !canStep ? now :
                                 std::max(run->lastUpdate, run->lastCheck) + publishPeriod;
-                        if (!paused && run->canStep())
+                        if (!paused && canStep)
                             nextRound = speed ? lastRound + 1'000'000'000ns / speed : now;
                     }
                     if (now >= nextUpdate) {
-                        auto best = present(run->best, globalCfg.targetImage);
+                        auto best = run->drawing();
                         run->lastCheck = now;
                         // Fall back to a timed update so changes to color and small details still reach the canvas.
                         bool appearanceOnly = sequence && run->waypoint &&
                             !geometryChanged(*run->waypoint, best, run->frame);
-                        if (appearanceOnly && !paused && run->canStep() && now - run->lastUpdate < appearanceUpdatePeriod)
+                        if (appearanceOnly && !paused && canStep && now - run->lastUpdate < appearanceUpdatePeriod)
                             continue;
                         if (sequence && !appearanceOnly)
                             run->waypoint = best;
@@ -324,16 +358,20 @@ void SearchSession::work(EngineFactory createEngine) {
                 auto const& image = globalCfg.targetImage;
                 auto aspect = imageAspect();
                 auto frame = ImageFrame::fit(next->canvasAspect, aspect);
-                auto seed = makeSeed(next->visible, frame, image, nextId, next->limits.minimumOpacity);
-                seed = fitBudget(std::move(seed), image, next->limits.triangles);
-                if (cancelled())
-                    continue;
-                if (!engine)
-                    engine = createEngine();
-                run = std::make_unique<Run>(std::move(seed), frame, next->limits, nextId, *engine);
+                if (brush) {
+                    run = std::make_unique<BrushRun>(next->visible, frame, next->limits, nextId, globalCfg.seed + u32(revision));
+                } else {
+                    auto seed = makeSeed(next->visible, frame, image, nextId, next->limits.minimumOpacity);
+                    seed = fitBudget(std::move(seed), image, next->limits.count);
+                    if (cancelled())
+                        continue;
+                    if (!engine)
+                        engine = createEngine();
+                    run = std::make_unique<TriangleRun>(std::move(seed), frame, next->limits, nextId, *engine);
+                }
                 lastRound = {};
                 if (next->reconfigured) {
-                    auto resized = present(run->best, image);
+                    auto resized = run->drawing();
                     run->waypoint = resized;
                     run->lastUpdate = Clock::now();
                     std::lock_guard lock(mutex);
@@ -342,7 +380,7 @@ void SearchSession::work(EngineFactory createEngine) {
                                         .reconfigured = true};
                 }
             } else {
-                run->step(*engine, reuseLayers.load(std::memory_order_relaxed));
+                run->step(reuseLayers.load(std::memory_order_relaxed));
             }
         } catch (std::exception const& error) {
             std::cerr << "genalgo: " << error.what() << '\n';

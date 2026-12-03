@@ -14,7 +14,7 @@ struct CanvasVertex {
 
 class Animation {
 public:
-    explicit Animation(std::size_t limit) : limit(limit) {}
+    explicit Animation(std::size_t limit, bool brush = false) : limit(limit), brush(brush) {}
 
     std::size_t capacity() const { return limit; }
     void setLimit(std::size_t newLimit, Drawing const& best, ImageFrame canvas, f32 pixelSize);
@@ -52,6 +52,7 @@ private:
     void evaporate(Track const& track, ImageFrame canvas, f32 pixelSize, std::size_t budget);
 
     std::size_t limit;
+    const bool brush;
     f32 motionPhase = 0;
     std::vector<Track> tracks;
     std::vector<Track> waiting;
